@@ -16,13 +16,28 @@ Fusion's Scripts and Add-Ins list keeps the registration name `WGLink`. The fold
 
 ## Docs
 
+For users:
+
+- [User guide](docs/WGLINK-GUIDE.md)
 - [Release notes](CHANGES.md)
-- [Waveguide Generator user guide](docs/WGLINK-GUIDE.md)
-- [Waveguide Generator implementation and development guide](fusion-addins/WGLink/README.md)
-- [Naming a Waveguide Generator link](docs/WGLINK-LINK-NAMING.md)
-- [Validating a Waveguide Generator change without a release](docs/WGLINK-DEV-LOOP.md)
 - [Headless workflow status](docs/HEADLESS.md)
+
+For developers:
+
+- [Implementation and development guide](fusion-addins/WGLink/README.md)
+- [Validating a change without a release](docs/WGLINK-DEV-LOOP.md)
+- [Fusion wording rules](docs/WORDING.md)
+
+Contracts shared with Waveguide Generator:
+
+- [Request status](docs/REQUEST-STATUS.md)
 - [Mesh snapshot protocol](docs/MESH-SIZING-V1.md)
+
+History:
+
+- [Repository history and commit map](docs/HISTORY.md) (extraction from `hornlab-fusion-addin`)
+- [Archive](docs/archive/): superseded design records, such as
+  [naming a link](docs/archive/WGLINK-LINK-NAMING.md)
 
 The Waveguide Generator add-in's Send and Solve dialogs use an automatic model domain; there is no manual Model dropdown. With a current WG, explicit exports also record surviving Fusion origin-plane cut history and the Y-up/Z-up modelling orientation. Send/Solve also require WG to advertise those manifest capabilities before a return is exported.
 

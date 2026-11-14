@@ -1,12 +1,15 @@
 # Naming a Waveguide Generator link
 
+> Archived 14 Nov 2026: historical design record. Superseded by the current
+> [user guide](../WGLINK-GUIDE.md) (sections 5 and 8) for how link names behave today.
+
 *Investigation and recommendation, 2026-09-06.*
 
 This is a historical snapshot. Immutable publication now gives each export an
 `<export-id>.wglink` folder and follows `<design-id>.latest.json` on manual
 Update, even when the stored path exists. The stable-folder and missing-path-only
 lookup descriptions below apply to legacy layouts. Parameter namespaces remain
-fixed to lineage. See [the current guide](WGLINK-GUIDE.md#immutable-exports-and-manual-update).
+fixed to lineage. See [the current guide](../WGLINK-GUIDE.md#immutable-exports-and-manual-update).
 
 ## The report
 

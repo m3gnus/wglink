@@ -16,8 +16,8 @@ setup, solvers and results, is in WG's CAD Link guide and user manual (in the
 - [Implementation and development guide](../fusion-addins/WGLink/README.md):
   compatibility, delivery, file layout, the head-less Audit and Relink tools,
   and installing from a checkout;
-- [Naming a link](WGLINK-LINK-NAMING.md), including the head-less
-  `wglink_core.set_link_name` rename;
+- [Naming a link](archive/WGLINK-LINK-NAMING.md) (archived design record),
+  including the head-less `wglink_core.set_link_name` rename;
 - [Validating a change without a release](WGLINK-DEV-LOOP.md);
 - [Request status contract](REQUEST-STATUS.md) and
   [mesh settings contract](MESH-SIZING-V1.md);
@@ -267,7 +267,7 @@ occurrence placed at the assembly origin.
   surface, lying exactly on the solid. Run **Update** to hide it.
 - **The link has a name I never typed.** It is WG's design name. Give your own
   **Link name** at Insert, or rename it later with the head-less
-  `wglink_core.set_link_name` ([Naming a link](WGLINK-LINK-NAMING.md)). The
+  `wglink_core.set_link_name` ([Naming a link](archive/WGLINK-LINK-NAMING.md)). The
   parameters keep their name on purpose.
 - **Update says the parameter names do not match.** The link predates the
   stable parameter names. Detach, delete the component and Insert again; only
