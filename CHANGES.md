@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+- Reads WGLink bundle format 1.2, which Waveguide Generator writes without `waveguide.step`: the body
+  has always been lofted from `point-grid.json`, and the bundle no longer pays for a STEP nobody read.
+  Bundles from earlier versions, which carry the STEP, still read and update. Insert and Update report no
+  manifest volume to compare against for a 1.2 bundle.
+- A model from a newer Waveguide Generator, or one needing a feature this add-in lacks, now says so and
+  says to close Fusion while Waveguide Generator runs so it can update the add-in, instead of the generic
+  "could not insert" message.
+
 ## 0.3.4 — 2026-11-03
 
 - Refusals identify the affected body, explain the problem and give the next

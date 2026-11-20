@@ -275,6 +275,56 @@ def test_rejects_unknown_major_version(tmp_path):
         read_bundle(path)
 
 
+def test_reads_a_format_1_2_bundle_that_carries_no_step(tmp_path):
+    """WG writes no STEP from bundle format 1.2: the body is the point grid."""
+
+    from wglink_bundle import BUNDLE_VERSION
+
+    files = {
+        "point-grid.json": json.dumps(_grid(), allow_nan=True, sort_keys=True).encode("utf-8") + b"\n",
+    }
+    path = tmp_path / "grid-only.wglink"
+    path.mkdir()
+    (path / "point-grid.json").write_bytes(files["point-grid.json"])
+    manifest = _manifest()
+    manifest["wglink_version"] = BUNDLE_VERSION
+    manifest["body"] = {"file": "point-grid.json", "kind": "point-grid-loft", "semantic_face_names": False}
+    manifest["files"] = {
+        name: {"sha256": _digest(data), "size_bytes": len(data)} for name, data in files.items()
+    }
+    _rewrite_manifest(path, manifest)
+
+    bundle = read_bundle(path)
+
+    assert BUNDLE_VERSION == "1.2"
+    assert bundle.manifest["wglink_version"] == "1.2"
+    assert bundle.grid["n_phi"] == 4
+    assert not (path / "waveguide.step").exists()
+
+
+@pytest.mark.parametrize("change", ["major", "feature"])
+def test_a_newer_bundle_tells_the_user_to_let_wg_update_the_add_in(tmp_path, change):
+    from wglink_bundle import BundleTooNew
+    from wglink_text import user_message
+
+    path = _write_bundle(tmp_path / "tiny.wglink")
+    manifest = json.loads((path / "wglink.json").read_text())
+    if change == "major":
+        manifest["wglink_version"] = "2.0"
+    else:
+        manifest["required_features"].append("future-z")
+    _rewrite_manifest(path, manifest)
+
+    with pytest.raises(BundleTooNew) as refused:
+        read_bundle(path)
+    shown = user_message(refused.value, action="insert", logger=lambda _text: None)
+    assert shown == (
+        "This WG model was saved by a newer Waveguide Generator than this Fusion add-in can read. "
+        "Close Fusion while Waveguide Generator is running so it can update its add-in, then "
+        "reopen Fusion and send the model again."
+    )
+
+
 def test_rejects_unknown_required_feature(tmp_path):
     path = _write_bundle(tmp_path / "tiny.wglink")
     manifest = json.loads((path / "wglink.json").read_text())

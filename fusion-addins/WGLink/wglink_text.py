@@ -11,10 +11,10 @@ from typing import Callable, Sequence
 
 if __package__:
     from . import wglink_protocol
-    from .wglink_bundle import WgLinkError
+    from .wglink_bundle import BundleTooNew, WgLinkError
 else:
     import wglink_protocol
-    from wglink_bundle import WgLinkError
+    from wglink_bundle import BundleTooNew, WgLinkError
 
 
 class UserFacing(WgLinkError):
@@ -41,6 +41,9 @@ PROBLEMS = {
     "no_design": ("No Fusion design is open.", "Open or create a design, then try again."),
     "design_history": ("This Fusion design does not have a timeline.", "Right-click the root component in the browser, choose Capture Design History, then try again."),
     "model_unreadable": ("The WG model could not be read.", "Send the model from Waveguide Generator again."),
+    # WG updates the add-in it ships only while Fusion is closed
+    # (WG server/cadlink/fusion/addin_update.py).
+    "addin_outdated": ("This WG model was saved by a newer Waveguide Generator than this Fusion add-in can read.", "Close Fusion while Waveguide Generator is running so it can update its add-in, then reopen Fusion and send the model again."),
     "anchor_choice": ("This model needs a reference WG link.", "Choose a Reference link in the Send or Solve dialog."),
     "copied_link": ("This model contains copies of the same WG link.", "Remove the unwanted copy or insert a fresh link from WG."),
     "link_placement": ("The position of a WG link could not be read.", "Check its component and placement in Fusion, then send again."),
@@ -158,6 +161,8 @@ def user_message(value: BaseException | str | None, *, action: str = "use", docu
             seen.add(id(exc))
             if isinstance(exc, UserFacing) and known is None:
                 known = exc
+            elif isinstance(exc, BundleTooNew) and known is None:
+                known = problem("addin_outdated", exc)
             exc = exc.__cause__
         code = known.code if known is not None else type(value).__name__
         sink(f"[{wglink_protocol.APP_NAME}] code={code} request_id={request_id or '-'}\n"

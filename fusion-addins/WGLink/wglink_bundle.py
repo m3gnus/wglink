@@ -27,6 +27,12 @@ import zipfile
 
 
 SOURCE_INTERFACE_FEATURE = "source-interface-v1"
+# The newest bundle format this reader knows. Minor versions within major 1
+# are additive and always read: 1.2 (Waveguide Generator from November 2026)
+# writes no waveguide.step, because the body is lofted from point-grid.json,
+# which every 1.x bundle carries; 1.0 and 1.1 bundles still hold a STEP and
+# read unchanged. Mirrors hornlab_mesher.cad.WGLINK_BUNDLE_VERSION.
+BUNDLE_VERSION = "1.2"
 SUPPORTED_FEATURES = frozenset(
     {"checksummed-files-v1", "link-local-frame-v1", SOURCE_INTERFACE_FEATURE}
 )
@@ -84,6 +90,11 @@ _IDENTITY_ERROR = (
 
 class WgLinkError(ValueError):
     """A refusal whose message is suitable for a Fusion dialog box."""
+
+
+class BundleTooNew(WgLinkError):
+    """The bundle needs a newer reader: a later major version or a feature this
+    add-in lacks. Fusion says to let WG update its add-in (``wglink_text``)."""
 
 
 @dataclass(frozen=True)
@@ -612,6 +623,11 @@ def _validate_source_interface(manifest: Mapping[str, Any]) -> None:
 def _validate_manifest(manifest: Mapping[str, Any]) -> LinkIdentity:
     version = manifest.get("wglink_version")
     match = re.fullmatch(r"(\d+)\.(\d+)", version) if isinstance(version, str) else None
+    if match is not None and int(match.group(1)) > 1:
+        raise BundleTooNew(
+            f"unsupported wglink_version {version!r}; expected major 1 "
+            f"(this reader knows up to {BUNDLE_VERSION})"
+        )
     if match is None or int(match.group(1)) != 1:
         raise WgLinkError(f"unsupported wglink_version {version!r}; expected major 1")
 
@@ -622,7 +638,7 @@ def _validate_manifest(manifest: Mapping[str, Any]) -> LinkIdentity:
         raise WgLinkError(f"required_features is invalid: {required!r}")
     unknown = sorted(set(required).difference(SUPPORTED_FEATURES))
     if unknown:
-        raise WgLinkError(
+        raise BundleTooNew(
             "unsupported required_features: " + ", ".join(repr(value) for value in unknown)
         )
     _validate_source_interface(manifest)
