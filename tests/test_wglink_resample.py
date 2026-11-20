@@ -56,6 +56,7 @@ def _write_bundle(
     n_length: int = 6,
     outer: bool = False,
     nonfinite: bool = False,
+    step: bool = True,
 ) -> tuple[Path, dict]:
     path.mkdir()
     points = _points(n_phi, n_length)
@@ -83,7 +84,8 @@ def _write_bundle(
     grid_bytes = json.dumps(grid, allow_nan=True, sort_keys=True).encode() + b"\n"
     step_bytes = b"ISO-10303-21;\nEND-ISO-10303-21;\n"
     (path / "point-grid.json").write_bytes(grid_bytes)
-    (path / "waveguide.step").write_bytes(step_bytes)
+    if step:
+        (path / "waveguide.step").write_bytes(step_bytes)
     manifest = {
         "coordinate_system": {
             "handedness": "right",
@@ -115,6 +117,10 @@ def _write_bundle(
         "required_features": ["checksummed-files-v1", "link-local-frame-v1"],
         "wglink_version": "1.0",
     }
+    if not step:  # bundle format 1.2: the body is the grid, no STEP
+        del manifest["files"]["waveguide.step"]
+        manifest["wglink_version"] = "1.2"
+        manifest["body"] = {"file": "point-grid.json", "kind": "point-grid-loft"}
     (path / "wglink.json").write_text(
         json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -199,6 +205,22 @@ def test_payload_names_the_export_this_process_actually_read(tmp_path):
     assert identity["file_hashes"]["point-grid.json"] == _digest(
         (bundle / "point-grid.json").read_bytes()
     )
+
+
+def test_a_format_1_2_bundle_identity_matches_without_a_step(tmp_path):
+    """Both reads of a STEP-less bundle report the same files: point-grid.json only."""
+
+    from wglink_bundle import bundle_identity, read_bundle
+
+    module = _load_script()
+    bundle, _grid = _write_bundle(tmp_path / "new.wglink", step=False)
+    topology = _write_topology(tmp_path / "topology.json")
+
+    reported = module.build_payload(bundle, topology)["bundle_identity"]
+    validated = bundle_identity(read_bundle(bundle))
+
+    assert set(reported["file_hashes"]) == {"point-grid.json"}
+    assert reported == validated  # what _verify_resample_identity compares
 
 
 def test_topology_section_count_must_match_stored_arc_positions(tmp_path):

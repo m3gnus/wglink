@@ -66,6 +66,32 @@ def test_unreadable_wg_model_says_what_to_do_and_keeps_the_diagnostic(core, monk
     assert "private diagnostic" not in message
 
 
+@pytest.mark.parametrize("manifest", [
+    {"wglink_version": "2.0"},
+    {"wglink_version": "1.2", "required_features": ["checksummed-files-v1", "future-z"]},
+], ids=["newer-major", "unknown-feature"])
+@pytest.mark.parametrize("path_kind", ["insert-update", "handoff"])
+def test_a_newer_wg_model_says_to_let_wg_update_the_add_in(core, tmp_path, manifest, path_kind):
+    """Through the real read (no stub): Insert/Update read via _read_owned_bundle,
+    a WG handoff via _handoff_bundle. Neither may bury it as 'send again'."""
+
+    bundle = tmp_path / "newer.wglink"
+    bundle.mkdir()
+    (bundle / "wglink.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(core.WgLinkError) as refusal:
+        if path_kind == "handoff":
+            core._handoff_bundle(bundle, {"expected_bundle_id": "b", "expected_export_id": "e"})
+        else:
+            core._read_owned_bundle(bundle)
+    assert refusal.value.code == "addin_outdated"
+    message = core.wglink_text.user_message(refusal.value, action="insert", logger=lambda _: None)
+    assert message == (
+        "This WG model was saved by a newer Waveguide Generator than this Fusion add-in can read. "
+        "Close Fusion while Waveguide Generator is running so it can update its add-in, then "
+        "reopen Fusion and send the model again."
+    )
+
+
 def test_selected_sections_contains_exactly_the_planned_real_rings(core):
     grid = {
         "n_phi": 4,

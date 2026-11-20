@@ -35,6 +35,7 @@ if __package__:
     from .wglink_bundle import (
         IDENTITY_MATRIX,
         TAG_AREA_TOLERANCE,
+        BundleTooNew,
         WgLinkError,
         attribute_payload,
         bundle_identity,
@@ -63,6 +64,7 @@ else:
     from wglink_bundle import (
         IDENTITY_MATRIX,
         TAG_AREA_TOLERANCE,
+        BundleTooNew,
         WgLinkError,
         attribute_payload,
         bundle_identity,
@@ -205,6 +207,9 @@ def _read_owned_bundle(path: str | os.PathLike[str]) -> object:
 
     try:
         bundle = read_bundle(path)
+    except BundleTooNew as exc:
+        # Sending again cannot help: only a newer add-in reads this model.
+        raise wglink_text.problem("addin_outdated", exc) from exc
     except WgLinkError as exc:
         raise wglink_text.problem("model_unreadable", exc) from exc
     bundle.close()
@@ -1528,9 +1533,10 @@ def _close_and_thicken(
             # the curved mouth grows radially whichever material side wins. It
             # produced z=0..176.5 instead of about -6..170.5 mm and +5.65%
             # volume. Axis containment is the unambiguous material-side test.
-            # The mesher STEP intentionally has throat_opened=true, while this
-            # patch/stitch path retains the driver-seat disc; roughly
-            # pi * 12.7^2 * wall_t mm^3 residual volume is therefore expected.
+            # WG's solid STEP of the same design opens the throat
+            # (throat_opened=true), while this patch/stitch path retains the
+            # driver-seat disc; roughly pi * 12.7^2 * wall_t mm^3 residual
+            # volume against that STEP is therefore expected.
             thicken.name = "Waveguide Generator outward wall"
             _stamp_managed(thicken, instance_id, "feature", "thicken")
             made.append(thicken)
@@ -2396,16 +2402,20 @@ def _body_fingerprint(body: object) -> dict[str, object]:
 
 def _body_measurement(body: object, manifest: dict[str, Any]) -> dict[str, object]:
     fingerprint = _body_fingerprint(body)
-    expected = manifest.get("body", {}).get("volume_mm3")
+    recorded = manifest.get("body", {})
+    expected = recorded.get("volume_mm3")
+    if not isinstance(expected, (int, float)):
+        # Bundle format 1.2 has no STEP body, so no volume to compare against.
+        return fingerprint
     observed = fingerprint["volume_mm3"]
     difference = None
-    if isinstance(expected, (int, float)) and expected and isinstance(observed, float):
+    if expected and isinstance(observed, float):
         difference = (observed - float(expected)) / float(expected) * 100.0
     return {
         **fingerprint,
         "manifest_volume_mm3": expected,
         "volume_difference_percent": difference,
-        "manifest_bbox_mm": manifest.get("body", {}).get("bbox_mm"),
+        "manifest_bbox_mm": recorded.get("bbox_mm"),
     }
 
 
