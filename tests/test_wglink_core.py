@@ -882,6 +882,27 @@ def test_update_self_heals_a_missing_bundle_path_by_design_identity(
     ]
 
 
+def test_workspace_scan_names_a_too_new_model_instead_of_none_found(core, monkeypatch, tmp_path):
+    """Update by workspace scan: an unreadable newer-WG model is the likely
+    reason nothing matched, so its update-the-add-in remedy is what shows."""
+
+    newer = tmp_path / "newer.wglink"
+    newer.mkdir()
+    (newer / "wglink.json").write_text(json.dumps({"wglink_version": "2.0"}), encoding="utf-8")
+    other = tmp_path / "other.wglink"
+    other.mkdir()
+    monkeypatch.setattr(core.wglink_workspace, "bundle_folder", lambda: None)
+    monkeypatch.setattr(core.wglink_workspace, "discover_bundles", lambda: [
+        types.SimpleNamespace(path=newer, modified_at=1.0),
+        types.SimpleNamespace(path=other, modified_at=2.0),
+    ])
+    record = {"payload": {"bundle_path": str(tmp_path / "gone.wglink"), "design_id": "wgd_target"}}
+
+    with pytest.raises(core.WgLinkError) as refusal:
+        core._bundle_for_update(object(), record, None)
+    assert refusal.value.code == "addin_outdated"
+
+
 def test_update_refuses_when_design_is_not_discoverable_in_the_wg_workspace(
     core, monkeypatch, tmp_path: Path
 ) -> None:

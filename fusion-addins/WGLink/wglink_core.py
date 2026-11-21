@@ -3880,6 +3880,10 @@ def _bundle_for_update(
         return path, _read_owned_bundle(path)
 
     matches: list[tuple[int, float, Path, object]] = []
+    # A model saved by a newer WG cannot say whose design it is. If nothing
+    # readable matches, that is the likelier reason, and its remedy is the one
+    # the user needs, not "no model found".
+    too_new: WgLinkError | None = None
     try:
         discovered = wglink_workspace.discover_bundles()
     except Exception:  # noqa: BLE001 - a missing workspace becomes one refusal below
@@ -3887,6 +3891,10 @@ def _bundle_for_update(
     for candidate in discovered:
         try:
             candidate_bundle = _read_owned_bundle(candidate.path)
+        except WgLinkError as exc:
+            if getattr(exc, "code", None) == "addin_outdated" and too_new is None:
+                too_new = exc
+            continue
         except Exception:  # noqa: BLE001 - skip incomplete/corrupt workspace entries
             continue
         if candidate_bundle.identity.design_id != design_id:
@@ -3904,6 +3912,8 @@ def _bundle_for_update(
             matches, key=lambda item: (item[0], item[1])
         )
         return resolved_path, resolved_bundle
+    if too_new is not None:
+        raise too_new
 
     missing = f" (last recorded as {path})" if path is not None else ""
     raise WgLinkError(
