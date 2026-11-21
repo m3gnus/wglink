@@ -1120,13 +1120,10 @@ def test_plan_sections_reference_counts_caps_endpoints_and_determinism():
     asro = plan_sections(168, 108)
     tritonia = plan_sections(60, 65)
 
-    assert (asro.phi_stride, asro.points_per_ring, asro.ring_stride, asro.sections) == (
-        4,
-        42,
-        8,
-        15,
-    )
-    assert (tritonia.phi_stride, tritonia.points_per_ring) == (1, 60)
+    # The whole 64-ray budget, evenly by index when nothing is a corner.
+    assert (asro.points_per_ring, asro.ring_stride, asro.sections) == (64, 8, 15)
+    assert asro.ray_indices == tuple(index * 168 // 64 for index in range(64))
+    assert (tritonia.points_per_ring, tritonia.ray_indices) == (60, tuple(range(60)))
     assert tritonia.sections == 17
     for n_phi, n_length in ((3, 2), (99, 3), (176, 125), (4097, 1000)):
         first = plan_sections(n_phi, n_length, max_points=64, max_sections=24)
@@ -1134,8 +1131,49 @@ def test_plan_sections_reference_counts_caps_endpoints_and_determinism():
         assert first == second
         assert first.ring_indices[0] == 0
         assert first.ring_indices[-1] == n_length - 1
-        assert first.points_per_ring <= 64
+        assert first.points_per_ring == min(n_phi, 64) == len(first.ray_indices)
+        assert list(first.ray_indices) == sorted(set(first.ray_indices))
         assert 2 <= first.sections <= 24
+
+
+def _rectangle_rings(n_phi: int, corners: tuple[int, ...], n_length: int = 3) -> list:
+    """A ring whose rays turn sharply only at ``corners`` (a rectangle mouth)."""
+
+    import math as _m
+
+    angles = [2 * _m.pi * ray / n_phi for ray in range(n_phi)]
+    ring = []
+    for ray, angle in enumerate(angles):
+        if ray in corners:
+            ring.append([150.0 * _m.copysign(1, _m.cos(angle)), 200.0 * _m.copysign(1, _m.sin(angle))])
+        else:
+            scale = 1.0 / max(abs(_m.cos(angle)) / 150.0, abs(_m.sin(angle)) / 200.0)
+            ring.append([scale * _m.cos(angle), scale * _m.sin(angle)])
+    return [[[x, y, float(station)] for station in range(n_length)] for x, y in ring]
+
+
+def test_thinning_keeps_every_corner_ray_on_odd_indices():
+    """The ICW regression: 112 rays, corners at odd indices, a 64-ray budget."""
+
+    corners = (17, 39, 73, 95)
+    points = _rectangle_rings(112, corners)
+    plan = plan_sections(112, 3, inner_points=points)
+
+    assert set(corners) <= set(plan.ray_indices)
+    assert plan.points_per_ring == 64 == len(plan.ray_indices)
+    assert plan == plan_sections(112, 3, inner_points=points)
+    gaps = [
+        (plan.ray_indices[(k + 1) % 64] - plan.ray_indices[k]) % 112 for k in range(64)
+    ]
+    assert max(gaps) <= 2  # the remaining budget is spread, not bunched
+
+
+def test_more_corners_than_budget_keeps_the_sharpest():
+    from wglink_bundle import select_rays
+
+    points = _rectangle_rings(12, (1, 4, 7, 10))
+    assert set(select_rays(points, 3)) <= {1, 4, 7, 10}
+    assert len(select_rays(points, 3)) == 3
 
 
 def test_curvature_section_plan_selects_a_sharp_knee_deterministically():

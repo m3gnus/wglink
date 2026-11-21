@@ -200,9 +200,13 @@ class Parameter:
 
 @dataclass(frozen=True)
 class SectionPlan:
-    """The stable point and station topology materialized in Fusion."""
+    """The stable point and station topology materialized in Fusion.
 
-    phi_stride: int
+    ``ray_indices`` are the grid rays each ring sketch is fitted through, in
+    order; ``points_per_ring`` is their count.
+    """
+
+    ray_indices: tuple[int, ...]
     ring_stride: int
     points_per_ring: int
     ring_indices: tuple[int, ...]
@@ -1204,11 +1208,83 @@ def effective_parameters(bundle: Bundle, prefix: str) -> dict[str, Parameter]:
     }
 
 
-def _power_of_two_stride(minimum: int) -> int:
-    stride = 1
-    while stride < minimum:
-        stride *= 2
-    return stride
+#: A ray whose ring turns by more than this many degrees, at any station, is a
+#: corner (a sharp mouth corner, an enclosure edge): the loft must pass through
+#: it. Smooth sampling turns a few degrees per ray (5-12 measured on WG's CAD
+#: grids); a sharp rectangle corner turns 90.
+CORNER_TURN_DEGREES = 20.0
+
+
+def _ray_turns_degrees(points: Sequence[Sequence[Sequence[float]]]) -> list[float]:
+    """Each ray's largest turning angle between its ring neighbours, over all stations."""
+
+    n_phi = len(points)
+    turns = [0.0] * n_phi
+    for station in range(len(points[0])):
+        ring = [points[ray][station] for ray in range(n_phi)]
+        for ray in range(n_phi):
+            before, here, after = ring[ray - 1], ring[ray], ring[(ray + 1) % n_phi]
+            incoming = [float(here[axis]) - float(before[axis]) for axis in range(3)]
+            outgoing = [float(after[axis]) - float(here[axis]) for axis in range(3)]
+            norm = math.sqrt(sum(v * v for v in incoming)) * math.sqrt(sum(v * v for v in outgoing))
+            if norm <= 1e-12:
+                continue
+            cosine = sum(a * b for a, b in zip(incoming, outgoing)) / norm
+            turns[ray] = max(turns[ray], math.degrees(math.acos(max(-1.0, min(1.0, cosine)))))
+    return turns
+
+
+def _even_ray_indices(n_phi: int, count: int) -> tuple[int, ...]:
+    return tuple(sorted({index * n_phi // count for index in range(count)}))
+
+
+def select_rays(
+    inner_points: Sequence[Sequence[Sequence[float]]], count: int
+) -> tuple[int, ...]:
+    """The ``count`` rays a ring is fitted through: every corner, then even fill.
+
+    Every ray that turns by more than ``CORNER_TURN_DEGREES`` survives (the
+    sharpest first, should there be more corners than the budget). The rest
+    of the budget is spread between consecutive kept rays in proportion to
+    the number of grid rays between them, evenly by index, so the grid's own
+    angular density (denser at corner arcs) carries over. With no corner this
+    is an even index thinning from ray 0. Deterministic.
+    """
+
+    n_phi = len(inner_points)
+    if count >= n_phi:
+        return tuple(range(n_phi))
+    turns = _ray_turns_degrees(inner_points)
+    corners = sorted(
+        (ray for ray in range(n_phi) if turns[ray] > CORNER_TURN_DEGREES),
+        key=lambda ray: (-turns[ray], ray),
+    )[:count]
+    if not corners:
+        return _even_ray_indices(n_phi, count)
+    kept = sorted(corners)
+    gaps = [((kept[(k + 1) % len(kept)] - kept[k]) % n_phi or n_phi) for k in range(len(kept))]
+    remaining = count - len(kept)
+    interior = [gap - 1 for gap in gaps]
+    total = sum(interior)
+    shares = [remaining * free / total if total else 0.0 for free in interior]
+    extra = [min(int(share), free) for share, free in zip(shares, interior)]
+    # Largest remainder, ties by position, never more than a gap holds.
+    order = sorted(range(len(gaps)), key=lambda k: (-(shares[k] - int(shares[k])), k))
+    while sum(extra) < remaining:
+        progressed = False
+        for k in order:
+            if sum(extra) >= remaining:
+                break
+            if extra[k] < interior[k]:
+                extra[k] += 1
+                progressed = True
+        if not progressed:
+            break
+    selected = set(kept)
+    for k, start in enumerate(kept):
+        for j in range(1, extra[k] + 1):
+            selected.add((start + round(j * gaps[k] / (extra[k] + 1))) % n_phi)
+    return tuple(sorted(selected))
 
 
 def _ring_indices(n_length: int, stride: int) -> tuple[int, ...]:
@@ -1323,12 +1399,15 @@ def plan_sections(
             f"chord_tolerance_mm must not be negative, got {chord_tolerance_mm!r}"
         )
 
-    # Power-of-two thinning records the proven spike topology, not merely the
-    # smallest arithmetic stride: 168 rays use stride 4 (42 points), and 108
-    # rings use stride 8 (15 explicit sections including the final ring).
-    minimum_phi_stride = math.ceil(n_phi / max_points)
-    phi_stride = _power_of_two_stride(minimum_phi_stride)
-    points_per_ring = len(range(0, n_phi, phi_stride))
+    # Rays: the whole point budget, with every corner ray kept (select_rays).
+    # This replaced a power-of-two stride, which kept 42 of 168 rays or 36 of
+    # 72 and dropped the sharp mouth corners of a rectangular morph whenever
+    # they sat on a skipped index (3 mm off on the ICW fixture). Rings still
+    # use a power-of-two stride: 108 rings use stride 8 (15 explicit sections
+    # including the final ring).
+    ray_indices = select_rays(inner_points, max_points) if inner_points is not None \
+        else _even_ray_indices(n_phi, min(n_phi, max_points))
+    points_per_ring = len(ray_indices)
     ring_stride = 1
     indices = _ring_indices(n_length, ring_stride)
     # Preserve the established count-only topology cap for callers without a
@@ -1346,7 +1425,7 @@ def plan_sections(
             max_sections,
             tolerance,
         )
-    return SectionPlan(phi_stride, ring_stride, points_per_ring, indices)
+    return SectionPlan(ray_indices, ring_stride, points_per_ring, indices)
 
 
 def section_arc_positions(
@@ -1903,6 +1982,7 @@ __all__ = [
     "mm_to_internal",
     "parameter_slug",
     "plan_sections",
+    "select_rays",
     "read_bundle",
     "refreshed_body_evidence",
     "rollback_target",

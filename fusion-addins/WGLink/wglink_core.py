@@ -1241,7 +1241,7 @@ def _selected_sections(
     wall: str = "inner",
 ) -> list[list[list[float]]]:
     source = grid[f"{wall}_points"]
-    rays = list(range(0, grid["n_phi"], plan.phi_stride))
+    rays = list(plan.ray_indices)
     return [
         [[float(value) for value in source[ray][station]] for ray in rays]
         for station in plan.ring_indices
@@ -1660,7 +1660,7 @@ def _build_interface_sketches(
     plan: object,
     instance_id: str,
 ) -> dict[str, object]:
-    rays = list(range(0, bundle.grid["n_phi"], plan.phi_stride))
+    rays = list(plan.ray_indices)
     throat = [bundle.grid["inner_points"][ray][0] for ray in rays]
     mouth_datum = bundle.manifest.get("datums", {}).get("WG_MOUTH_OUTLINE_INNER", {})
     mouth_points = mouth_datum.get("points_mm") if isinstance(mouth_datum, dict) else None
@@ -3779,7 +3779,7 @@ def insert(
                 "parameter_prefix": parameter_prefix,
                 "parameters": parameter_report,
                 "section_plan": {
-                    "phi_stride": plan.phi_stride,
+                    "ray_indices": list(plan.ray_indices),
                     "ring_stride": plan.ring_stride,
                     "points_per_ring": plan.points_per_ring,
                     "ring_indices": list(plan.ring_indices),

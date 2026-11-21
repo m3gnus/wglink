@@ -39,7 +39,7 @@ else:
 
 WG_LINK_MODULE_DIR = Path(__file__).resolve().parents[1] / "fusion-addins" / "WGLink"
 sys.path.insert(0, str(WG_LINK_MODULE_DIR))
-from wglink_bundle import WgLinkError, bundle_identity, read_bundle  # noqa: E402
+from wglink_bundle import WgLinkError, bundle_identity, read_bundle, select_rays  # noqa: E402
 
 
 MAX_CHECK_POINTS = 400
@@ -205,9 +205,19 @@ def build_payload(bundle_path: Path, topology_path: Path) -> dict[str, Any]:
     if not np.all(np.isfinite(inner)):
         raise ResampleError("new grid inner_points contains non-finite coordinates")
 
+    # Keep the same rays an Insert keeps (select_rays: every corner, then an
+    # even fill), so an Update cannot round a sharp mouth corner off. Sampling
+    # a periodic cubic exactly at its own nodes returns those rays unchanged;
+    # only a grid with fewer rays than the link's ring has to interpolate.
+    rays = (
+        list(select_rays(inner.tolist(), point_count))
+        if inner.shape[0] >= point_count
+        else list(range(inner.shape[0]))
+    )
+    ring_source = inner[rays] if len(rays) == point_count else inner
     try:
         points = resample_point_grid(
-            inner,
+            ring_source,
             point_count=point_count,
             section_arc_positions=positions,
         )
@@ -225,7 +235,7 @@ def build_payload(bundle_path: Path, topology_path: Path) -> dict[str, Any]:
             )
         try:
             outer_points = resample_point_grid(
-                outer,
+                outer[rays] if len(rays) == point_count else outer,
                 point_count=point_count,
                 section_arc_positions=positions,
             )

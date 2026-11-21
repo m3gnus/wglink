@@ -100,7 +100,7 @@ def test_selected_sections_contains_exactly_the_planned_real_rings(core):
             for ray in range(4)
         ],
     }
-    plan = types.SimpleNamespace(phi_stride=2, ring_indices=(0, 2, 3))
+    plan = types.SimpleNamespace(ray_indices=(0, 2), ring_indices=(0, 2, 3))
 
     sections = core._selected_sections(grid, plan)
 
@@ -1462,7 +1462,7 @@ def _drive_insert(core, monkeypatch, *, patch_hideable):
         },
     )
     section_plan = types.SimpleNamespace(
-        phi_stride=1, ring_stride=1, points_per_ring=4, ring_indices=(0, 1, 2, 3)
+        ray_indices=(0, 1, 2, 3), ring_stride=1, points_per_ring=4, ring_indices=(0, 1, 2, 3)
     )
     wall = types.SimpleNamespace(name="wg_probe_wall_t", value=6.0)
 

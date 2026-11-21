@@ -153,6 +153,31 @@ def _write_topology(
     return path
 
 
+def _kept_rays(grid: dict, count: int) -> np.ndarray:
+    """The grid rays an Update keeps: the same select_rays an Insert uses."""
+
+    from wglink_bundle import select_rays
+
+    inner = np.asarray(grid["inner_points"])
+    return inner[list(select_rays(inner.tolist(), count))]
+
+
+def test_update_keeps_grid_rays_and_every_corner(tmp_path):
+    """Update samples the new grid at its own rays, corners included, never
+    between them: a sharp mouth corner survives exactly."""
+
+    from wglink_bundle import select_rays
+
+    module = _load_script()
+    bundle, grid = _write_bundle(tmp_path / "new.wglink")
+    topology = _write_topology(tmp_path / "topology.json")
+    payload = module.build_payload(bundle, topology)
+    inner = np.asarray(grid["inner_points"])
+    rays = list(select_rays(inner.tolist(), 5))
+    # Station 0 is arc position 0: exactly the kept rays' throat points.
+    assert np.asarray(payload["points"])[:, 0] == pytest.approx(inner[rays, 0], abs=1e-9)
+
+
 def test_payload_shape_counts_and_stored_arc_positions_are_honoured(tmp_path):
     module = _load_script()
     bundle, grid = _write_bundle(tmp_path / "new.wglink")
@@ -162,7 +187,7 @@ def test_payload_shape_counts_and_stored_arc_positions_are_honoured(tmp_path):
 
     points = np.asarray(payload["points"])
     expected = resample_point_grid(
-        np.asarray(grid["inner_points"]),
+        _kept_rays(grid, 5),
         point_count=5,
         section_arc_positions=np.asarray([0.0, 0.35, 1.0]),
     )
@@ -243,7 +268,7 @@ def test_positive_overshoot_travels_without_adding_a_section(tmp_path):
     payload = module.build_payload(bundle, topology)
     points = np.asarray(payload["points"])
     expected = resample_point_grid(
-        np.asarray(grid["inner_points"]),
+        _kept_rays(grid, 5),
         point_count=5,
         section_arc_positions=np.asarray([0.0, 0.35, 1.0]),
     )
