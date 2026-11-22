@@ -435,27 +435,6 @@ def write_solve_request(
     )
 
 
-def wg_request_capability(ipc_folder: Path) -> int | None:
-    """What WG advertises for its request inbox: a version, or None for nothing.
-
-    ``None`` -- no readable capability file, a schema this add-in does not
-    know, or no ``solveCommandDelivery`` at all -- is "WG is not collecting
-    requests" (C3): a WG whose consumer is off advertises nothing. A number
-    below 4 is an older WG. ``wg_delivery_version`` folds both into 1; the two
-    need different remedies, so this keeps them apart.
-    """
-
-    payload = _read_json(Path(ipc_folder) / CAPABILITIES_FILENAME)
-    if not isinstance(payload, Mapping):
-        return None
-    schema = payload.get("schemaVersion")
-    if isinstance(schema, bool) or schema != CAPABILITIES_SCHEMA_VERSION:
-        return None
-    if SOLVE_COMMAND_DELIVERY not in payload:
-        return None
-    return wg_delivery_version(Path(ipc_folder), SOLVE_COMMAND_DELIVERY)
-
-
 def wg_request_payload(
     *,
     kind: str,

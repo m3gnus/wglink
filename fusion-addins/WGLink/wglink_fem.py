@@ -84,10 +84,6 @@ KIND_CHOICES = (
 DRIVE_ROLES = ("LF", "MF", "HF")
 
 
-def kind_labels() -> tuple[str, ...]:
-    return tuple(label for label, _kind in KIND_CHOICES)
-
-
 def resolve_kind(choice: object) -> str:
     value = str(choice if choice is not None else "").strip()
     for label, kind in KIND_CHOICES:
