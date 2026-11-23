@@ -3627,7 +3627,12 @@ def _mesh_snapshot(
                 continue
             group_id = name[len("WGMESH_"):]
             if group_id not in groups:
-                raise wglink_text.problem("size_zone", "A painted surface group has no settings. Open Sources & Mesh… and save again.")
+                body_name = body_names[_face_key(face)]
+                raise wglink_text.UserFacing(
+                    "size_zone", f"Body \"{body_name}\" has size-zone paint that no saved size zone owns.",
+                    "Open Sources & Mesh…, where it shows as a \"Recovered\" zone: keep it, or remove that "
+                    "zone to clear the paint, then save.",
+                    detail=f"{name} on body {body_name!r} has no saved surface group.", names=(body_name,))
             if _face_key(face) in source_face_keys:
                 raise wglink_text.problem("size_zone", "A face cannot be in both a source and a surface group.")
             faces_by_group[group_id].append(face)

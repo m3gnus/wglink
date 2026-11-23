@@ -822,7 +822,7 @@ def test_orphan_paint_recovers_as_editable_group_and_save_can_clear_or_keep_it(s
     module = scene.module
     assert module.wglink_send.read_mesh_settings(scene.design) is None
     scene.faces[1].appearance = module.wglink_core._named_appearance(scene.app, scene.design, f"WGMESH_{paint_id}")
-    with pytest.raises(module.wglink_core.WgLinkError, match="no settings"):
+    with pytest.raises(module.wglink_core.WgLinkError, match="no saved surface group"):
         module.wglink_send._mesh_snapshot(scene.design, [], [scene.cabinet], set())
     inputs, items, state = build(scene)
     zone = next(iter(state.groups))
@@ -938,15 +938,6 @@ def test_failed_journal_read_aborts_before_mutation_or_settings_write_refusal(sc
     assert items[f"mesh_group_size_{zone}"].value == 4
     assert faces_of(state, "group", zone) == [scene.faces[1]]
     assert module.wglink_send.read_mesh_settings(scene.design) == saved
-
-
-def test_existing_settings_do_not_reconstruct_extra_groups_from_paint(scene):
-    module = scene.module
-    inputs, _, state = build(scene)
-    module.wglink_mesh_dialog._apply_mesh_dialog(inputs, state)
-    scene.faces[1].appearance = module.wglink_core._named_appearance(scene.app, scene.design, "WGMESH_orphan")
-    _, _, reopened = build(scene)
-    assert reopened.groups == {}
 
 
 def test_any_zone_can_be_removed_and_reset_preserves_membership_names_and_symmetry(scene):
@@ -1408,3 +1399,37 @@ def test_destroy_preserves_execute_handler_retained_by_backend_work(scene, monke
     resume()
     assert continued == [("solve", [{"code": "mesh_ceiling"}])]
     assert not module._command_handlers
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_orphan_paint_beside_saved_zones_shows_and_save_clears_or_keeps_it(scene, keep):
+    """R5a: paint copied in from another document, next to saved zones, is shown and fixable."""
+
+    module = scene.module
+    inputs, items, state = build(scene)
+    zone = add_zone(scene, inputs, items, state)
+    items[f"mesh_group_name_{zone}"].value = "Back"
+    pick(scene, inputs, items, state, scene.faces[1])
+    module.wglink_mesh_dialog._apply_mesh_dialog(inputs, state)
+    [back] = module.wglink_send.read_mesh_settings(scene.design)["surface_groups"]
+    scene.faces[2].appearance = module.wglink_core._named_appearance(scene.app, scene.design, "WGMESH_stray")
+    with pytest.raises(module.wglink_core.WgLinkError) as blocked:
+        module.wglink_send._mesh_snapshot(scene.design, [], [scene.cabinet], set())
+    message = module.wglink_text.user_message(blocked.value, logger=lambda _: None)
+    assert scene.cabinet.name in message and "Recovered" in message and "WGMESH" not in message
+
+    inputs, items, state = build(scene)
+    names = {row: items[f"mesh_group_name_{row}"].value for row in state.groups}
+    [stray] = [row for row, name in names.items() if name == "Recovered stray"]
+    assert sorted(names.values()) == ["Back", "Recovered stray"]
+    assert faces_of(state, "group", stray) == [scene.faces[2]]
+    assert "Recovered" in state.notice
+    if not keep:
+        change(scene, inputs, items, state, f"mesh_remove_group_{stray}")
+    module.wglink_mesh_dialog._apply_mesh_dialog(inputs, state)
+    saved = module.wglink_send.read_mesh_settings(scene.design)["surface_groups"]
+    assert [group["group_id"] for group in saved if group["name"] == "Back"] == [back["group_id"]]
+    assert len(saved) == 1 + int(keep)
+    if not keep:
+        assert scene.faces[2].override is None
+    module.wglink_send._mesh_snapshot(scene.design, [], [scene.cabinet], set())

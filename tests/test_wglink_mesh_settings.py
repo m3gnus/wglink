@@ -479,7 +479,7 @@ def test_group_errors_refuse_before_step_export(monkeypatch, tmp_path, send_modu
         return
     calls = []
     monkeypatch.setattr(send_module, '_export_step', lambda *_a: calls.append(1))
-    with pytest.raises(send_module.wglink_core.WgLinkError, match='no faces|no settings'):
+    with pytest.raises(send_module.wglink_core.WgLinkError, match='no faces|no saved surface group'):
         send_module.send(app, {'output_folder':str(tmp_path)})
     assert calls == [] and not list(tmp_path.glob('*.wgreturn'))
 
