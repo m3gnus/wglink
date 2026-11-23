@@ -4,7 +4,7 @@
 `validate_request_status`, `request_status_terminal` and `request_status_text`.
 Waveguide Generator vendors that file byte for byte (its
 `scripts/vendor_wglink_protocol.py` copies it from a committed WGLink commit and
-records the commit, path and SHA-256 in `server/cadlink/wglink_protocol.source.json`).
+records the commit, path and SHA-256 in `server/contracts/wglink_protocol.source.json`).
 Change it here first, commit, then vendor.
 
 ## Two files per request

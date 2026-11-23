@@ -296,24 +296,28 @@ For the full detail of an error, open **View → Show Text Commands** in Fusion.
 Most people never need this section: WG's installer installs and updates the
 add-in for you.
 
-**Installing from a checkout.** Developers install the add-in from this
-repository instead:
+**Trying a change from a checkout.** Developers keep WG's install and copy
+this repository's add-in over it in place:
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python scripts/install_wglink_addin.py --symlink
+.venv/bin/python scripts/dev_sync_wglink.py
 ```
 
-Then restart Fusion and tick **Run on Startup** as in section 1. The
-[implementation guide](../fusion-addins/WGLink/README.md) has the details.
+Then restart the add-in (**Utilities → Add-Ins → WGLink → Stop, then Run**).
+Do not also register the checkout in Fusion or run
+`scripts/install_wglink_addin.py` where WG installed the add-in: two
+registrations of one add-in remove each other's panel. The
+[dev loop](WGLINK-DEV-LOOP.md) and the
+[implementation guide](../fusion-addins/WGLink/README.md) have the details.
 
 ### Compatibility
 
 The add-in checks what WG says it supports, not WG's version number. If WG is
 too old, the add-in asks you to **Update Waveguide Generator** before it
 exports anything. This release changes two things for people upgrading from an
-older add-in; they belong in the R-2 re-pin and the release notes:
+older add-in; they belong in the release notes:
 
 - Solve no longer falls back to schema 3. Send and Solve always use the newer
   request format and need a WG that advertises `solveCommandDelivery >= 4`.

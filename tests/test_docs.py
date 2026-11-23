@@ -22,10 +22,14 @@ def test_command_followup_source_spacing_and_docstring_width():
     assert all(len(line) <= 88 for line in docstring.splitlines())
 
 
-def test_wglink_install_docs_reference_current_installer():
+def test_wglink_install_docs_name_one_install_path():
+    # WG's installer is the one install; development syncs over it in place.
+    # A second registration (a symlinked or copied install beside WG's) makes
+    # two add-in modules that delete each other's panel.
     for rel_path in ("README.md", "docs/WGLINK-GUIDE.md", "fusion-addins/WGLink/README.md"):
         text = (ROOT / rel_path).read_text(encoding="utf-8")
-        assert "scripts/install_wglink_addin.py" in text
+        assert "scripts/dev_sync_wglink.py" in text
+        assert "--symlink" not in text
         assert "scripts/install_fusion_wg_metal_addin.py" not in text
 
 
@@ -34,6 +38,14 @@ def test_pipeline_guides_do_not_offer_removed_commands():
         text = (ROOT / rel_path).read_text(encoding="utf-8")
         assert "python scripts/" not in text
         assert "Waveguide Generator" in text
+
+
+def test_docs_cite_wgs_current_protocol_path():
+    for rel_path in ("docs/MESH-SIZING-V1.md", "docs/REQUEST-STATUS.md",
+                     "fusion-addins/WGLink/README.md"):
+        text = (ROOT / rel_path).read_text(encoding="utf-8")
+        assert "server/cadlink/wglink_protocol" not in text
+        assert "wglink_watch.py`" not in text or rel_path != "fusion-addins/WGLink/README.md"
 
 
 def test_wglink_repin_docs_name_wgs_packaged_pair_provenance_and_both_pins():
@@ -51,7 +63,8 @@ def test_wglink_compatibility_docs_disclose_schema_3_and_queue_behavior_changes(
     assert "solveCommandDelivery >= 4" in compatibility
     assert "`.wglink-outbox`" in compatibility
     assert "stay queued" in compatibility and "removed" in compatibility
-    assert "R-2" in compatibility and "release notes" in compatibility
+    assert "release notes" in compatibility
+    assert "R-2" not in compatibility
 
 
 def test_every_command_icon_folder_is_drawn_or_named_as_kept_art():

@@ -103,12 +103,14 @@ Relink remain full head-less APIs but are not panel commands.
   duplicate zone names and nonpositive sizes block Save. Saved faces that cannot
   be selected are reported by row and count; show the body and reopen, or clear
   the affected row. A driver
-  coarser than its walls and an approximate triangle estimate above 22,000 are
-  advisory warnings, separated from errors under **Warnings**. The estimate is
-  for the part WG solves. Automatic assumes quarter symmetry and also shows the
-  upper count if WG finds none; Off uses the whole model. Both the 18,000 amber
-  threshold and 22,000 warning use the estimated solved-part count. Curvature
-  can raise the actual count.
+  coarser than its walls and an approximate triangle estimate above WG's limit
+  are advisory warnings, separated from errors under **Warnings**. The estimate
+  is for the part WG solves. Automatic assumes quarter symmetry and also shows
+  the upper count if WG finds none; Off uses the whole model. The add-in has no
+  triangle limits of its own: the limit, its colour and the "may take longer"
+  note come only from the `meshLimits` WG advertises in `wg-capabilities.json`
+  (`solvedTriangles`, `fullDomainWarning`); with none advertised the estimate
+  states no limit. Curvature can raise the actual count.
 
   Sources keep their existing identities when their faces still resolve. Save
   explicitly repairs old or broken identities and can mint a new identity when
@@ -212,7 +214,7 @@ parameter slugs are unchanged.
 
 ## FEM regions (`fem-regions-v1`)
 
-**Declare FEM Region…** appears under Manage only when
+**Declare FEM Region…** appears under **Advanced** only when
 `wg-capabilities.json` advertises `femRegions` at add-in startup.
 WG may have this feature turned off. Restart the add-in after enabling it; there is no polling
 or toolbar refresh. Opening the command and executing it both re-check the
@@ -376,11 +378,13 @@ Commands and requests cross through WG's machine-local IPC folder,
   carries `stoppedAt`; after 120 s, two missed rewrites, for a status WG keeps
   fresh) reads "has not reported on <name> for a
   while" with Open Waveguide Generator and Solve again, looked at every 30 s,
-  and not at all after a day. A request WG could not finish is still looked at
-  every 30 s for an hour, because WG's Try again moves it back to preparing.
-  The request is recorded in `.fusion-request-status.json`, so a restarted
-  add-in resumes following it and never submits it again; a record more than
-  two days old is not resumed, and the palette reopens by itself only for a
+  and not at all after 30 days without news. A request WG could not finish is
+  still looked at every 30 s for an hour, because WG's Try again moves it back
+  to preparing. Requests are recorded in `.fusion-request-history.json` (the
+  older `.fusion-request-status.json` is only read once, to carry its record
+  over), so a restarted add-in resumes following them and never submits them
+  again; an unfinished record more than 30 days old reads "Check in WG"
+  instead of being resumed, and the palette reopens by itself only for a
   request that is still moving. Where HTML palettes are unavailable, each
   change is one Text Commands line and only "WG needs you" is a message box.
 - **The start-up pickup check.** Following a request does not survive the
@@ -541,28 +545,23 @@ nothing and reports "cannot tell".
 ## File delivery modules
 
 `WGLink.py` owns the Fusion UI, main-thread dispatch and optional file request
-service. The former `wglink_watch.py` is split by responsibility:
+service. File delivery is split by responsibility:
 
-| Module | Responsibility | Old range at `7ec3c90` |
-|---|---|---|
-| `wglink_inbox.py` | WG capabilities, Send/Solve inbox writer, acknowledgement reader, atomic request helpers | 133–706, with the relevant constants/helpers from the header |
-| `wglink_handoff.py` | Insert/Update handoffs, return-request readers, ordering, claims and recovery | 708–1135 |
-| `wglink_status.py` | `.fusion-status.json` payload and durable writer/removal | 1152–1385 |
-| `wglink_requests.py` | The followed Send/Solve request: poll, record, palette words (new) | — |
+| Module | Responsibility |
+|---|---|
+| `wglink_inbox.py` | WG capabilities, Send/Solve inbox writer, acknowledgement reader, atomic request helpers |
+| `wglink_handoff.py` | Insert/Update handoffs, return-request readers, ordering, claims and recovery |
+| `wglink_status.py` | `.fusion-status.json` payload and durable writer/removal |
+| `wglink_requests.py` | The followed Send/Solve requests: poll, history record, palette words |
 
-The planned status start at line 1137 was the export `Announcement` record;
-status actually starts at line 1152 in `7ec3c90`. At this slice's starting HEAD,
-inbox definitions were at 133–700, handoff definitions at 702–1118, and status
-at 1135–1375. A5-1's durable directory sync in status publication is retained. `Announcement`, `ExportWatcher`,
-export identity scanning and newer-export prompts are deleted. The user presses
-Send; publishing a new export alone never prompts or changes Fusion geometry.
-Explicit Insert/Update commands and WG handoffs remain.
+The user presses Send; publishing a new export alone never prompts or changes
+Fusion geometry. Explicit Insert/Update commands and WG handoffs remain.
 
-## WG packaged-pair references and R-2 re-pin
+## WG packaged-pair references and re-pinning
 
 Installed backend admission lives in `wglink_launcher.py`. It reads the
 additive `launcher.argv` / `launcher.ensureBackend` advertisement from WG's
-`server/cadlink/fusion_delivery.py` and calls that entry with `--ensure-backend`.
+`server/cadlink/fusion/fusion_delivery.py` and calls that entry with `--ensure-backend`.
 The contract is in WG's `launchers/ensure_backend.py`,
 `launchers/backend_start.py`, `docs/INSTALL.md` and
 `docs/architecture/CAD-OPERATIONS.md` (Backend ownership / Stage 6).
@@ -608,16 +607,22 @@ the existing no-workspace message appears. `folders.json` changes the run and CA
 exchange folders, not IPC discovery in the application data folder.
 
 The WG `dev` files `server/tests/test_wglink_packaged_pair.py`,
-`server/tests/test_wglink_shared_protocol.py` and
-`scripts/build_wglink_package.py` reference these add-in paths/symbols:
+`server/tests/test_wglink_shared_protocol.py`,
+`server/tests/test_wglink_fem_round_trip.py`,
+`server/tests/test_cad_snapshot_mesh.py` and
+`scripts/build_wglink_package.py` reference these add-in paths/symbols
+(keep them when removing code that looks unused here):
 
 | Add-in source path | Referenced symbols or contract |
 |---|---|
 | `fusion-addins/WGLink/WGLink.py` | `_fingerprint_hash` extracted by the shared-protocol test; package builder requires the file |
 | `fusion-addins/WGLink/WGLink.manifest` | `version` must match WG's `integrations/wglink/source.json` `addinVersion` (0.3.4) |
 | `fusion-addins/WGLink/wglink_core.py` | literal `PACKAGED_RUNTIME_FILE = "wglink_runtime.json"` |
-| `fusion-addins/WGLink/wglink_return.py` | `build_return_manifest`, `dumps_return_manifest`; standalone loader and its failure/foreign-module checks |
-| `fusion-addins/WGLink/wglink_watch.py` | packaged-pair test: `CAPABILITIES_FILENAME`, `write_solve_request`; shared-protocol test: `write_wg_request` |
+| `fusion-addins/WGLink/wglink_return.py` | `build_return_manifest`, `dumps_return_manifest`, `loads_return_manifest` (FEM round trip); standalone loader and its failure/foreign-module checks |
+| `fusion-addins/WGLink/wglink_inbox.py` | packaged-pair test: `CAPABILITIES_FILENAME`, `write_solve_request`, `plan_wg_request`, `write_wg_request`, `read_acknowledgement`; shared-protocol test: `write_wg_request`; snapshot-mesh test: `wg_manifest_feature` |
+| `fusion-addins/WGLink/wglink_status.py` | packaged-pair test: `write_fusion_status` |
+| `fusion-addins/WGLink/wglink_author.py`, `wglink_fem.py` | FEM round-trip test: loaded standalone to write an add-in bundle |
+| `fusion-addins/WGLink/wglink_text.py` | standalone loader dependency (snapshot-mesh test) |
 | `fusion-addins/WGLink/wglink_protocol.py` | standalone loader dependency and byte-for-byte vendored provenance; protocol contracts listed below |
 | `tests/fixtures/wgreturn-endpoint-oracle/` | shared `PROVENANCE.json`, `cases.json`, `goldens.json`, `wg_ingress_cases.json` bytes |
 | `scripts/wglink_resample.py` | required source-preserving package member |
@@ -637,18 +642,14 @@ The shared-protocol tests reference the preserved vendored protocol symbols
 The literal comparison also scans all `_wg_` functions and uppercase constants.
 These protocol bytes and fixtures are unchanged by this split.
 
-**R-2:** in both WG test files, change the `_from_package(...,
-"wglink_watch.py")` load to `"wglink_inbox.py"`. The three inbox symbols above
-keep their names and signatures. The existing loader already supplies
-`wglink_protocol`, the only dependency of the standalone inbox, so it needs no
-other change. `write_solve_request` still writes schema 3 for the packaged-pair
-oracle, but now requires advertised inbox 4 and Fusion delivery 3; WG `dev`'s
-`capabilities()` already advertises these. The production Send/Solve planner
-always writes schema 4. No compatibility re-export is retained.
+The tests load `wglink_inbox.py` standalone; its only add-in dependencies are
+`wglink_protocol` and `wglink_text`. `write_solve_request` still writes schema 3
+for the packaged-pair oracle, but requires advertised inbox 4 and Fusion
+delivery 3. The production Send/Solve planner always writes schema 4.
 
 When re-pinning, set WG's `integrations/wglink/source.json` `addinVersion`
 to 0.3.4 and update its commit together with
-`server/cadlink/wglink_protocol.source.json`'s provenance commit as
+`server/contracts/wglink_protocol.source.json`'s provenance commit as
 appropriate; the protocol SHA stays the same. WG's `server/tests/fixtures/cadlink-endpoint-oracle/PROVENANCE.json`
 `addin_commit` must match the package pin (its test asserts this), so
 regenerate/update that provenance. The packaged-pair test also pins its
@@ -906,17 +907,24 @@ Waveguide Generator's macOS and Windows platform installers install a packaged
 copy and point it at WG's own pinned scientific runtime. That is the end-user
 path: it needs no hornlab-fusion-addin checkout and no second virtualenv.
 
-For development, run from this repository checkout:
+That is the only install path. For development, keep WG's install and copy
+this checkout's add-in over it in place
+([dev loop](../../docs/WGLINK-DEV-LOOP.md)):
 
 ```sh
-.venv/bin/python scripts/install_wglink_addin.py --symlink
+.venv/bin/python scripts/dev_sync_wglink.py
 ```
 
-The symlinked install is recommended because Update must invoke the repository
-`.venv` and `scripts/wglink_resample.py`; Fusion's embedded Python does not have
-the scientific interpolation stack. A copied install can still work when
-`HORNLAB_FUSION_ADDIN_REPO` points to the checkout, or when a head-less caller
-passes `repo_root` and `python_path` options.
+The sync keeps the install's `wglink_install.json` and `wglink_runtime.json`,
+so Fusion's registry still names one WGLink at one path and Update keeps using
+WG's pinned runtime and its packaged `scripts/wglink_resample.py` (Fusion's
+embedded Python does not have the scientific interpolation stack). To run this
+checkout's resampler instead, set `HORNLAB_FUSION_ADDIN_REPO` to the checkout,
+whose `.venv` then supplies the interpreter; a head-less caller can pass
+`repo_root` and `python_path` options. Do not register the checkout in Fusion
+or run `scripts/install_wglink_addin.py` where WG installed the add-in: two
+registrations of one add-in delete each other's panel. That script (macOS only)
+is for a machine without WG's installer.
 
 Restart Fusion and use the Waveguide Generator toolbar panel under **Utilities**. The
 manifest sets `runOnStartup` to `true`: start-up only registers a panel and its
@@ -939,6 +947,7 @@ WG read. The command runs through the usual main-thread idle gate, activates
 an already open matching document, or resolves its native id with
 `app.data.findFileById` and opens it with `app.documents.open`. It never
 imports a captured file or changes the document's content. Outcomes use the
-existing correlated handoff receipts. WG's counterpart is
-`server/cadlink/fusion/fusion_documents.py` in Waveguide Generator; WG vendors
-`wglink_protocol.py` byte for byte with source provenance.
+existing correlated handoff receipts. WG's vendored protocol
+(`server/contracts/wglink_protocol.py`, byte for byte with source provenance)
+validates the request; WG does not send it yet (its open-document consumer is
+separate held work).

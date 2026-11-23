@@ -2,7 +2,7 @@
 
 `fusion-addins/WGLink/wglink_protocol.py` owns `mesh-sizing-v1`, its defaults,
 presets and validation. WG copies this file **byte-for-byte** to
-`server/cadlink/wglink_protocol.py`; do not add a second mesh validator or table.
+`server/contracts/wglink_protocol.py`; do not add a second mesh validator or table.
 The writer and WG ingress profiles both call `validate_mesh`.
 
 `wgreturn_version` remains **1.1**. `required_features` contains
@@ -96,7 +96,7 @@ mesh settings. Update and restart Waveguide Generator, then Send again.”
 
 ## G1 integration
 
-Copy the protocol and update `server/cadlink/wglink_protocol.source.json`
+Copy the protocol and update `server/contracts/wglink_protocol.source.json`
 (commit/path/SHA-256), then advertise `meshSizing: 1`. Copy the shared fixtures
 under `tests/fixtures/mesh-sizing-v1` alongside the existing
 `server/tests/fixtures/wglink-shared-protocol` oracle, updating WG's fixture

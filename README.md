@@ -59,15 +59,15 @@ physical drivers must use separate drive channels (roles), then WG's **Combine**
 
 ## Install
 
-The WG platform installer installs the packaged add-in and connects it to WG's runtime. For development from this checkout:
+There is one install path: the WG platform installer installs the packaged add-in and connects it to WG's runtime. To try changes from this checkout, copy them over that install in place ([dev loop](docs/WGLINK-DEV-LOOP.md)):
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python scripts/install_wglink_addin.py --symlink
+.venv/bin/python scripts/dev_sync_wglink.py
 ```
 
-Restart Fusion, enable `WGLink` under Utilities > Add-Ins, then use the **Waveguide Generator** panel. A symlinked development install uses this repository's active environment for Update resampling. It does not depend on a sibling or legacy checkout.
+Then restart the add-in (Utilities > Add-Ins > WGLink > Stop, then Run). Never also register this checkout in Fusion, or run `scripts/install_wglink_addin.py`, on a machine where WG installed the add-in: two registrations of one add-in remove each other's panel. That script is only for a Mac without WG's installer.
 
 ## Dependencies
 
