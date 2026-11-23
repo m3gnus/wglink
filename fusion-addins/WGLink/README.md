@@ -925,7 +925,9 @@ executed, so there is nothing heavy to defer. Leaving it `false` meant the panel
 was gone after each Fusion restart until it was started by hand.
 
 Icons live in `resources/<operation>/{16x16,32x32,64x64}.png` and are generated
-by `scripts/make_wglink_icons.py`. A checkout without them still works; Fusion
+by `scripts/make_wglink_icons.py` (it needs Pillow, which `requirements.txt`
+installs). The request palette's `requests` icon is checked-in art the script
+leaves as it is. A checkout without them still works; Fusion
 falls back to unadorned buttons.
 
 ## Opening a live cloud document from WG

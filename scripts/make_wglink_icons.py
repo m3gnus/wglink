@@ -213,6 +213,11 @@ GLYPHS = {
     "manage": (draw_manage, compact_manage),
 }
 
+#: Command icons this script does not draw: checked-in art it leaves untouched.
+#: ``requests`` (the request palette) is a separate palette glyph, not one of
+#: the waveguide-mouth family above.
+KEPT_ART = ("requests",)
+
 
 def _rendered(painter) -> Image.Image:
     canvas = Image.new("RGBA", (SUPERSAMPLE, SUPERSAMPLE), (0, 0, 0, 0))
@@ -233,6 +238,13 @@ def main() -> int:
     for name, painters in GLYPHS.items():
         render(name, painters)
         print(f"wrote {RESOURCES.relative_to(REPO_ROOT) / name} ({', '.join(f'{s}x{s}' for s in SIZES)})")
+    for name in KEPT_ART:
+        missing = [f"{s}x{s}.png" for s in SIZES if not (RESOURCES / name / f"{s}x{s}.png").is_file()]
+        if missing:
+            print(f"{RESOURCES.relative_to(REPO_ROOT) / name} is kept art and is missing "
+                  f"{', '.join(missing)}: restore it from git.", file=sys.stderr)
+            return 1
+        print(f"kept {RESOURCES.relative_to(REPO_ROOT) / name} (not drawn by this script)")
     return 0
 
 

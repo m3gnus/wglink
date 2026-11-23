@@ -52,3 +52,22 @@ def test_wglink_compatibility_docs_disclose_schema_3_and_queue_behavior_changes(
     assert "`.wglink-outbox`" in compatibility
     assert "stay queued" in compatibility and "removed" in compatibility
     assert "R-2" in compatibility and "release notes" in compatibility
+
+
+def test_every_command_icon_folder_is_drawn_or_named_as_kept_art():
+    import ast
+
+    script = (ROOT / "scripts/make_wglink_icons.py").read_text(encoding="utf-8")
+    tree = ast.parse(script)
+    names: dict[str, object] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if isinstance(target, ast.Name):
+                names[target.id] = node.value
+    drawn = {key.value for key in names["GLYPHS"].keys}
+    kept = set(ast.literal_eval(names["KEPT_ART"]))
+    folders = {path.name for path in (ROOT / "fusion-addins/WGLink/resources").iterdir()
+               if path.is_dir()}
+    assert not drawn & kept
+    assert folders == drawn | kept
