@@ -782,7 +782,8 @@ def test_invalid_packaged_runtime_names_the_reinstall_remedy(
         core._repo_root({})
 
 
-def _stub_no_op_update(core, monkeypatch, record, observed_paths):
+def _stub_no_op_update(core, monkeypatch, record, observed_bundles):
+    """A no-op Update with Fusion stubbed; ``observed_bundles`` gets the bundle it judged."""
     design = types.SimpleNamespace()
     monkeypatch.setattr(core, "_design", lambda _app: design)
     monkeypatch.setattr(core, "_resolve_link", lambda *_args, **_kwargs: record)
@@ -791,19 +792,14 @@ def _stub_no_op_update(core, monkeypatch, record, observed_paths):
     )
     monkeypatch.setattr(core, "_refuse_bad_link_frame", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        core, "link_state", lambda *_args: types.SimpleNamespace(verdict="same_export")
+        core, "link_state", lambda _payload, bundle: (
+            observed_bundles.append(bundle), types.SimpleNamespace(verdict="same_export"))[1]
     )
     monkeypatch.setattr(core, "parameter_slug", lambda _bundle: "horn")
     monkeypatch.setattr(core, "_validate_enclosure_placement", lambda _bundle: None)
     monkeypatch.setattr(core, "_validate_mouth_outline", lambda _bundle: None)
-    monkeypatch.setattr(
-        core,
-        "_resample_payload",
-        lambda path, _topology, _options, **_kwargs: (
-            observed_paths.append(path),
-            {},
-        )[1],
-    )
+    monkeypatch.setattr(core, "_resample_payload", lambda *_a, **_k: pytest.fail("a no-op resampled"))
+    monkeypatch.setattr(core, "_stored_topology_shape", lambda _topology: {})
     monkeypatch.setattr(core, "_ring_sketches", lambda *_args: [])
     monkeypatch.setattr(core, "_interface_sketches", lambda *_args: {})
     monkeypatch.setattr(core, "_validate_rebuild_topology", lambda *_args: (0, 0))
@@ -847,8 +843,8 @@ def test_update_self_heals_a_missing_bundle_path_by_design_identity(
             "topology": "{}",
         },
     }
-    observed_paths: list[Path] = []
-    design = _stub_no_op_update(core, monkeypatch, record, observed_paths)
+    observed: list[object] = []
+    design = _stub_no_op_update(core, monkeypatch, record, observed)
     discovered = [
         types.SimpleNamespace(path=old_match, modified_at=300.0),
         types.SimpleNamespace(path=newest_match, modified_at=100.0),
@@ -876,7 +872,7 @@ def test_update_self_heals_a_missing_bundle_path_by_design_identity(
     # Every Update now accounts for the leftover helper bodies it hid; this
     # link record carries no entities at all, so there are none to hide.
     assert report["helpers"] == {"hidden": [], "still_visible": []}
-    assert observed_paths == [newest_match]
+    assert observed == [bundles[newest_match]]
     assert rewritten == [
         (design, "wgi_one", {"bundle_path": str(newest_match.resolve())})
     ]
@@ -1421,7 +1417,7 @@ def test_close_and_thicken_hides_every_helper_body_it_leaves_behind(core):
     assert len(made) == 3
 
 
-def _drive_insert(core, monkeypatch, *, patch_hideable):
+def _drive_insert(core, monkeypatch, *, patch_hideable, options=None, overrides=None):
     """Run the real insert() with only the surrounding builders stubbed.
 
     Everything between _close_and_thicken and the returned report is the
@@ -1500,11 +1496,26 @@ def _drive_insert(core, monkeypatch, *, patch_hideable):
         "_warn_unmeasured": lambda _deviation, _warnings: None,
         "_stamp_wrapper": lambda _component, _payload: None,
         "_stamp_payload": lambda _entity, _payload: None,
+        **(overrides or {}),
     }.items():
         monkeypatch.setattr(core, name, replacement)
 
-    report = core.insert(app, "bundle.wglink", {"instance_id": "probe"})
+    report = core.insert(app, "bundle.wglink", {"instance_id": "probe", **(options or {})})
     return report, surface_body, features
+
+
+@pytest.mark.parametrize("measure", [True, False])
+def test_only_an_unmeasured_insert_skips_the_deviation_check(core, monkeypatch, measure):
+    """B2: WG's automatic Insert passes measure_deviation=False; the manual command still measures."""
+
+    calls = []
+    overrides = {"_deviation": lambda *_a, **_k: calls.append("measure") or {"measured": 1},
+                 "_insert_check_points": lambda *_a, **_k: calls.append("points") or [[0.0, 0.0, 0.0]]}
+    report, _body, _features = _drive_insert(
+        core, monkeypatch, patch_hideable=True,
+        options={} if measure else {"measure_deviation": False}, overrides=overrides)
+    assert calls == (["points", "measure"] if measure else [])
+    assert (report["deviation"] is None) is (not measure)
 
 
 def test_an_insertion_reports_the_helper_bodies_it_hid(core, monkeypatch):
@@ -1640,7 +1651,7 @@ def _update_stub_bundle():
     )
 
 
-def _drive_update(core, monkeypatch, tmp_path, record, *, no_op):
+def _drive_update(core, monkeypatch, tmp_path, record, *, no_op, options=None, overrides=None):
     """Run the real update() with the surrounding rebuild machinery stubbed.
 
     Everything from ``_resolve_link`` to the returned report is production
@@ -1672,6 +1683,7 @@ def _drive_update(core, monkeypatch, tmp_path, record, *, no_op):
             "throat_z_mm": 0.0,
             "overshoot_mm": 0.0,
         },
+        "_stored_topology_shape": lambda _topology: {},
         "_ring_sketches": lambda *_a: [],
         "_interface_sketches": lambda *_a: {},
         "_validate_rebuild_topology": lambda *_a: (0, 0),
@@ -1697,10 +1709,51 @@ def _drive_update(core, monkeypatch, tmp_path, record, *, no_op):
         "throat_area_mm2": lambda _bundle: 100.0,
         "_update_payload_attributes": lambda *_a: None,
         "_warn_unmeasured": lambda _deviation, _warnings: None,
+        **(overrides or {}),
     }.items():
         monkeypatch.setattr(core, name, replacement)
 
-    return core.update(object(), None, {"instance_id": record["instance_id"]})
+    return core.update(object(), None, {"instance_id": record["instance_id"], **(options or {})})
+
+
+def test_a_no_op_update_skips_the_resampler_but_still_checks_the_sketches(core, monkeypatch, tmp_path):
+    """B2: nothing moves, so no resample; a link whose ring sketches are gone still refuses."""
+
+    record, *_ = _managed_link_record(core)
+    topology = {"point_count": 12, "section_arc_positions": [0.0, 0.5, 1.0], "walls": 1,
+                "has_outer": False, "overshoot_mm": 0.0}
+    record["payload"]["topology"] = json.dumps(topology)
+    real_shape, real_check = core._stored_topology_shape, core._validate_rebuild_topology
+    checked = []
+
+    def check(rings, interfaces, payload, stored):
+        checked.append(payload)
+        return real_check(rings, interfaces, payload, stored)
+
+    overrides = {"_resample_payload": lambda *_a, **_k: pytest.fail("a no-op resampled"),
+                 "_stored_topology_shape": real_shape, "_validate_rebuild_topology": check}
+    with pytest.raises(core.WgLinkError, match="Rebuild topology mismatch"):
+        _drive_update(core, monkeypatch, tmp_path, record, no_op=True, overrides=overrides)
+    assert checked == [{"sections": 3, "points_per_ring": 12, "outer_points": None}]
+
+    record["payload"]["topology"] = "{}"
+    with pytest.raises(core.WgLinkError, match="Stored Waveguide Generator topology is invalid"):
+        _drive_update(core, monkeypatch, tmp_path, record, no_op=True, overrides=overrides)
+
+
+@pytest.mark.parametrize("no_op", [False, True])
+@pytest.mark.parametrize("measure", [True, False])
+def test_only_an_unmeasured_update_skips_the_deviation_check(core, monkeypatch, tmp_path, no_op, measure):
+    """B2: WG's automatic Update passes measure_deviation=False; a manual one still measures."""
+
+    record, *_ = _managed_link_record(core)
+    calls = []
+    overrides = {"_deviation": lambda *_a, **_k: calls.append(1) or {"measured": 1}}
+    options = {} if measure else {"measure_deviation": False}
+    report = _drive_update(core, monkeypatch, tmp_path, record, no_op=no_op,
+                           options=options, overrides=overrides)
+    assert len(calls) == int(measure)
+    assert (report["deviation"] is None) is (not measure)
 
 
 @pytest.mark.parametrize("no_op", [False, True])
@@ -3374,7 +3427,7 @@ def test_handoff_applies_a_but_manual_update_follows_latest_b(core, monkeypatch,
         "expected_bundle_id": "wgb_wge_a", "expected_export_id": "wge_a",
     })
     core.update(object(), None)
-    assert observed == [a, b]
+    assert [bundle.identity.export_id for bundle in observed] == ["wge_a", "wge_b"]
     assert recorded_paths == [str(b)]
 
 
@@ -3502,7 +3555,7 @@ def test_manual_no_op_records_the_immutable_path_after_migration(core, monkeypat
     changes = []
     monkeypatch.setattr(core, "_update_payload_attributes", lambda _d, _i, data: changes.append(data))
     core.update(object(), None)
-    assert observed == [a]
+    assert [bundle.identity.export_id for bundle in observed] == ["wge_a"]
     assert changes == [{"bundle_path": str(a)}]
 
 

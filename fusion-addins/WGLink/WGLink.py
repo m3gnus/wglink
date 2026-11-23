@@ -4906,6 +4906,9 @@ def _execute_handoff(
                         "operation_id": handoff.operation_id,
                         "expected_bundle_id": handoff.bundle_id,
                         "expected_export_id": handoff.export_id,
+                        # Nothing reads an automatic Update's report: skip
+                        # the surface-deviation measurements it would hold.
+                        "measure_deviation": False,
                         # Measured live, not read off ``link``: the snapshot's
                         # token comes from the heartbeat cache and can equal the
                         # stale token WG holds while the model has moved. The
@@ -4935,6 +4938,7 @@ def _execute_handoff(
                     "operation_id": handoff.operation_id,
                     "expected_bundle_id": handoff.bundle_id,
                     "expected_export_id": handoff.export_id,
+                    "measure_deviation": False,  # the report is not shown
                     # The document and "no link of this design yet", read live
                     # again immediately before the insert's first write.
                     "precondition": lambda: _require_insert_target(handoff, new_document_id),

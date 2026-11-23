@@ -509,7 +509,7 @@ def _verify_update(
                 body,
                 transform_points(list(payload.get("check_points") or []), assembly),
                 int(options.get("max_checks", 400)),
-            ),
+            ) if _measures_deviation(options) else None,
             "regressed": regressions,
             "tag": tag,
         }
@@ -3234,6 +3234,34 @@ def _validate_rebuild_topology(
     return sections, points
 
 
+def _stored_topology_shape(topology: dict[str, Any]) -> dict[str, Any]:
+    """The section and point counts the link was built with, read from its topology.
+
+    A no-op Update moves nothing, so it does not resample; this stands in for
+    the resampled payload in :func:`_validate_rebuild_topology`, which still
+    checks that every managed ring and interface sketch is there.
+    """
+
+    positions = topology.get("section_arc_positions")
+    points = topology.get("point_count")
+    if (not isinstance(positions, list) or len(positions) < 2
+            or isinstance(points, bool) or not isinstance(points, int) or points < 3):
+        raise WgLinkError("Stored Waveguide Generator topology is invalid. Recreate the link.")
+    return {"sections": len(positions), "points_per_ring": points,
+            "outer_points": [] if topology.get("walls") == 2 else None}
+
+
+def _measures_deviation(options: dict[str, Any]) -> bool:
+    """Whether this Insert/Update measures its surface deviation (its report shows it).
+
+    WG's automatic handoffs discard the report, so they pass
+    ``measure_deviation=False`` and skip up to ``max_checks`` measurements on
+    Fusion's main thread; the manual commands keep the check.
+    """
+
+    return options.get("measure_deviation", True) is not False
+
+
 def _move_spline(sketch: object, spline: object, points: list[list[float]]) -> int:
     visible = sketch.isLightBulbOn
     moved = 0
@@ -3751,7 +3779,8 @@ def insert(
             bundle.manifest.get("design", {}).get("name") or f"Waveguide Generator {slug}"
         )
         _group_timeline(design, timeline_start, group_name, warnings)
-        checks = _insert_check_points(bundle, plan, int(opts.get("max_checks", 400)))
+        measure = _measures_deviation(opts)
+        checks = _insert_check_points(bundle, plan, int(opts.get("max_checks", 400))) if measure else []
         report.update(
             {
                 "assembly_from_link": assembly,
@@ -3760,7 +3789,7 @@ def insert(
                 "datums": datum_report,
                 "deviation": _deviation(
                     app, final_body, checks, int(opts.get("max_checks", 400))
-                ),
+                ) if measure else None,
                 "enclosure": enclosure_report,
                 # Which leftover helper bodies this insertion took out of the
                 # STEP export, and which it could not. ``None`` for an
@@ -3950,7 +3979,8 @@ def _no_op_update_report(
             expected_area_mm2=expected,
             repair=True,
         ),
-        "deviation": _deviation(app, body, [], int(options.get("max_checks", 400))),
+        "deviation": (_deviation(app, body, [], int(options.get("max_checks", 400)))
+                      if _measures_deviation(options) else None),
         "warnings": ["The incoming bundle is already the linked export; Update was a no-op."],
         "fit_points_moved": 0,
         "sections_done": 0,
@@ -4056,8 +4086,11 @@ def update(
         raise WgLinkError("Stored Waveguide Generator topology is invalid. Recreate the link.") from exc
     # The identity check inside _resample_payload binds the geometry this
     # returns to the bundle validated above, and it refuses before the
-    # timeline marker moves or a single parameter is pushed.
-    payload = _resample_payload(source_path, topology, opts, bundle=bundle)
+    # timeline marker moves or a single parameter is pushed. A no-op moves no
+    # point, so it skips the resampler (a cold Python start) and checks the
+    # link's sketches against the topology they were built with instead.
+    payload = (_stored_topology_shape(topology) if no_op
+               else _resample_payload(source_path, topology, opts, bundle=bundle))
     rings = _ring_sketches(design, record["instance_id"], record["payload"])
     interfaces = _interface_sketches(
         design, record["instance_id"], record["payload"]

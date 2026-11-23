@@ -3397,7 +3397,7 @@ def test_an_unchanged_exact_target_still_completes_its_guarded_operation(
         assert module._apply_pending_handoff(snapshot) == module.HANDLED
         assert effects == [
             {"instance_id": fixture.published[0]["instance_id"], "operation_id": "req-u",
-             "expected_bundle_id": "wgb_2", "expected_export_id": "wge_2"}
+             "expected_bundle_id": "wgb_2", "expected_export_id": "wge_2", "measure_deviation": False}
         ]
 
     assert fixture.ui.messages == []
@@ -4032,7 +4032,7 @@ def test_a_pending_new_bundle_is_inserted_once_and_acknowledged(
 
     assert inserted == [
         (app, str(bundle), {"allow_root_fallback": True, "operation_id": "req-1",
-                            "expected_bundle_id": "wgb_2", "expected_export_id": "wge_2"})
+                            "expected_bundle_id": "wgb_2", "expected_export_id": "wge_2", "measure_deviation": False})
     ]
     assert not marker.exists()
     assert ui.messages == []
@@ -4170,7 +4170,7 @@ def test_a_pending_update_targets_design_identity_after_bundle_move(
 
     assert updated == [
         (str(bundle), {"instance_id": "instance-a", "operation_id": "req-1",
-                       "expected_bundle_id": "wgb_4", "expected_export_id": "wge_4"})
+                       "expected_bundle_id": "wgb_4", "expected_export_id": "wge_4", "measure_deviation": False})
     ]
     assert not marker.exists()
 
@@ -4228,7 +4228,7 @@ def test_a_pending_update_targets_the_exact_selected_duplicate_instance(
 
     assert updated == [
         (str(bundle), {"instance_id": "instance-b", "operation_id": "req-1",
-                       "expected_bundle_id": "wgb_5", "expected_export_id": "wge_5"})
+                       "expected_bundle_id": "wgb_5", "expected_export_id": "wge_5", "measure_deviation": False})
     ]
     assert not marker.exists()
     assert ui.messages == []
@@ -4885,7 +4885,7 @@ def test_a_per_request_handoff_updates_once_with_its_operation_id(
     assert module._apply_pending_handoff(snapshot) == module.HANDLED
 
     assert updated == [(str(bundle), {"instance_id": "instance-b", "operation_id": "req-1",
-                                     "expected_bundle_id": "wgb_5", "expected_export_id": "wge_5"})]
+                                     "expected_bundle_id": "wgb_5", "expected_export_id": "wge_5", "measure_deviation": False})]
     # The request's file is consumed and its claim deleted; nothing is left.
     assert list((ipc / ".fusion-handoffs").iterdir()) == []
     assert not (ipc / ".fusion-handoff.json").exists()
