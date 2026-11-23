@@ -79,6 +79,12 @@ PROBLEMS = {
     "recovery": ("The model's previous update was interrupted.", "Undo the interrupted update or insert a fresh copy from WG."),
     "update_interrupted": ("The model's update stopped before it was complete.", "Use Undo in Fusion before trying again."),
     "update_unverified": ("The model's update was applied, but could not be checked.", "Undo the update or insert a fresh copy from WG before trying again."),
+    # Update's identity checks: what WG sent does not match the link.
+    "update_model_missing": ("The WG model this link updates from cannot be found.", "If you moved it, move it back into the WGLink folder; otherwise use Send to CAD in WG again. Then run Update."),
+    "update_identity": ("This link's record of the last WG model does not match the model WG saved.", "Use Send to CAD in WG again, then run Update."),
+    "update_other_design": ("The WG model found for this link belongs to a different design.", "Use Send to CAD in WG for this link's design, then run Update, or Insert the other design as a separate copy."),
+    "update_other_copy": ("The WG model found for this link comes from a separate copy of the design.", "Use Send to CAD in WG from the copy this link came from, then run Update, or Insert the other model as a separate copy."),
+    "update_older": ("The WG model found for this link is older than the one it was last updated from.", "Use Send to CAD in WG again so the newest model is used, then run Update."),
 }
 
 COMMANDS = {

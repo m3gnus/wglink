@@ -3900,10 +3900,11 @@ def _bundle_for_update(
         raise too_new
 
     missing = f" (last recorded as {path})" if path is not None else ""
-    raise WgLinkError(
+    raise wglink_text.problem(
+        "update_model_missing",
         f"The linked bundle could not be found in the current WG workspace{missing}. "
         "If it was moved, move it back into WG's CAD exchange folder (or choose that "
-        "folder in WG), or send this design to CAD from WG again, then run Update again."
+        "folder in WG), or send this design to CAD from WG again, then run Update again.",
     )
 
 
@@ -4020,12 +4021,13 @@ def update(
     _validate_enclosure_placement(bundle)
     _validate_mouth_outline(bundle)
     if state.verdict == "corrupt_export":
-        raise WgLinkError(
+        raise wglink_text.problem(
+            "update_identity",
             "Waveguide Generator export identity is corrupt: stored sequence "
             f"{state.stored_sequence} names export {state.stored_export_id!r}, but "
             f"the selected bundle names {state.bundle_export_id!r}. One sequence "
             "must identify one export. Send this design to CAD from WG again, then "
-            "run Update."
+            "run Update.",
         )
     if state.verdict in {"different_design", "different_lineage", "older_export"} and not opts.get("force"):
         remedy = (
@@ -4034,7 +4036,16 @@ def update(
             "copy; a head-less caller may pass force=True only after confirming "
             "the replacement."
         )
-        raise WgLinkError(f"The Waveguide Generator add-in refuses {state.verdict}: {remedy}")
+        # The user reads the wording for the verdict; a head-less caller's
+        # force=True hint stays in the recorded detail only.
+        code = {
+            "different_design": "update_other_design",
+            "different_lineage": "update_other_copy",
+            "older_export": "update_older",
+        }[state.verdict]
+        raise wglink_text.problem(
+            code, f"The Waveguide Generator add-in refuses {state.verdict}: {remedy}"
+        )
     no_op = state.verdict == "same_export" and not opts.get("force")
     try:
         topology = json.loads(record["payload"]["topology"])
@@ -4488,7 +4499,8 @@ def _detach_target(
     if not found:
         raise WgLinkError(
             f"Detach target entity token {token!r} is not in this document. "
-            "Run Detach from Fusion's Advanced menu on the selected copy, or "
+            "Select the copy and run Detach from the Advanced dropdown of the "
+            "add-in's Waveguide Generator toolbar panel, or "
             "pass options['entity'] to target a live handle."
         )
     if len(found) > 1:

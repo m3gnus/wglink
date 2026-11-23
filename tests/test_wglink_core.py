@@ -899,6 +899,56 @@ def test_update_refuses_when_design_is_not_discoverable_in_the_wg_workspace(
     assert "could not be found in the current WG workspace" in message
     assert "send this design to CAD from WG again" in message
     assert "relink" not in message
+    shown = core.wglink_text.user_message(refusal.value, logger=lambda _: None)
+    assert shown == " ".join(core.wglink_text.PROBLEMS["update_model_missing"])
+    assert "move it back into the WGLink folder" in shown
+
+
+@pytest.mark.parametrize(
+    ("verdict", "code"),
+    [
+        ("corrupt_export", "update_identity"),
+        ("different_design", "update_other_design"),
+        ("different_lineage", "update_other_copy"),
+        ("older_export", "update_older"),
+    ],
+)
+def test_update_identity_refusals_tell_the_user_what_to_do(
+    core, monkeypatch, tmp_path: Path, verdict: str, code: str
+) -> None:
+    """Each identity refusal reaches the user as its own advice, not the generic mask."""
+
+    record = {
+        "instance_id": "wgi_one",
+        "payload": {
+            "bundle_path": str(tmp_path / "model.wglink"),
+            "build_mode": "freestanding",
+            "design_id": "wgd_target",
+            "slug": "horn",
+            "topology": "{}",
+        },
+    }
+    _stub_no_op_update(core, monkeypatch, record, [])
+    monkeypatch.setattr(
+        core, "_bundle_for_update",
+        lambda *_args, **_kwargs: (tmp_path / "model.wglink", _update_bundle("wgd_target", 2)),
+    )
+    monkeypatch.setattr(
+        core, "link_state", lambda _payload, _bundle: types.SimpleNamespace(
+            verdict=verdict, stored_sequence=2, stored_export_id="a", bundle_export_id="b"),
+    )
+
+    with pytest.raises(core.WgLinkError) as refusal:
+        core.update(object(), None)
+
+    assert refusal.value.code == code
+    shown = core.wglink_text.user_message(refusal.value, logger=lambda _: None)
+    assert shown == " ".join(core.wglink_text.PROBLEMS[code])
+    assert "Send to CAD in WG" in shown
+    assert "force" not in shown
+    if verdict != "corrupt_export":
+        # The head-less escape hatch stays in the recorded detail only.
+        assert "force=True" in str(refusal.value)
 
 
 # Measured on 2026-09-06 from design "260308Tritonia-M". The user had changed
