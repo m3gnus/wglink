@@ -4802,7 +4802,10 @@ def _publish(temp: Path, target: Path, overwrite: bool) -> None:
     except Exception:
         os.replace(backup, target)
         raise
-    shutil.rmtree(backup)
+    # The new return is published: a file in the old copy that will not go
+    # (Windows holds open files) is the stale-artifact sweep's to remove later,
+    # never a reason to report this Send or Solve as failed.
+    shutil.rmtree(backup, ignore_errors=True)
 
 
 @wglink_activity.counted(wglink_activity.EXPORT_RETURN)

@@ -1220,6 +1220,31 @@ def test_an_existing_publish_target_does_not_suggest_folder_permissions(send_mod
     assert temp.is_dir() and target.is_dir()
 
 
+def test_an_old_copy_that_will_not_go_does_not_fail_a_published_return(send_module, tmp_path, monkeypatch):
+    """R7a: the new return is in place; a locked file in the old copy is left to the sweep."""
+
+    target = tmp_path / "Speaker.wgreturn"
+    target.mkdir()
+    (target / "old.txt").write_text("old")
+    temp = tmp_path / "temporary"
+    temp.mkdir()
+    (temp / "new.txt").write_text("new")
+
+    def locked(path, *args, **kwargs):
+        if kwargs.get("ignore_errors"):
+            return None
+        raise PermissionError(f"{path} is in use")
+
+    monkeypatch.setattr(send_module.shutil, "rmtree", locked)
+    send_module._publish(temp, target, overwrite=True)
+
+    assert (target / "new.txt").read_text() == "new"
+    [left] = [p for p in tmp_path.iterdir() if p.name.startswith(".Speaker.wgreturn.old-")]
+    monkeypatch.undo()  # the lock is gone; the next sweep removes the old copy
+    send_module._cleanup_stale_publish_artifacts(tmp_path, now=10**12)
+    assert not left.exists() and (target / "new.txt").is_file()
+
+
 @pytest.mark.parametrize("failure, expected_code, visible", [
     ("preflight", "preflight", "This model has no driver yet."),
     ("publish", "export_publish", "Check the model and the WGLink folder"),
