@@ -145,7 +145,9 @@ def test_a_declared_fem_region_agrees(send_module, tmp_path, monkeypatch):
 
 def test_an_adopting_send_fingerprints_the_adopted_document(send_module, tmp_path, monkeypatch):
     # Adoption writes stamps during the Send, so the fingerprint is taken again
-    # of the document as it now is.
+    # of the document as it now is. On these fakes reusing the survey would give
+    # the same hash; the second survey is a conservative choice, kept because
+    # stamps written mid-survey are not proven inert in live Fusion.
     _painted_document(send_module, monkeypatch, [stamped_face("LF"), stamped_face("LF")])
     asked = []
 
@@ -160,20 +162,39 @@ def test_an_adopting_send_fingerprints_the_adopted_document(send_module, tmp_pat
     assert surveys == 2
 
 
-def test_automatic_domain_with_a_declared_domain_fingerprints_as_the_heartbeat_does(
-    send_module, tmp_path, monkeypatch
-):
-    # Send ignores the declared planes under an automatic domain;
-    # return_state still reads them, so Send asks return_state itself.
-    shell = body("Both", faces=[face("HF")])
-    design, app, _manager = _contract_design(component("Both", [shell]))
-    monkeypatch.setattr(send_module.wglink_core, "_design", lambda _app: design)
-    monkeypatch.setattr(send_module, "read_cut_provenance", lambda *_args: [])
+def test_a_stamped_second_send_reuses_its_survey(send_module, tmp_path, monkeypatch):
+    # The common case once a document is stamped: source identities, no adoption.
+    _painted_document(send_module, monkeypatch, [stamped_face("LF"), stamped_face("LF")])
+    options = {"output_folder": str(tmp_path), "capture_document": False, "source_identity": True}
+    send_module.send(_app(), {**options, "request_id": "adopt"},
+                     confirm_adoption=lambda _role, _faces: True)
 
-    _report, surveys = _send_and_fingerprint(
-        send_module, monkeypatch, app,
-        {"output_folder": str(tmp_path), "capture_document": False,
-         "automatic_domain": True, "domain": ["y0"]},
+    report, surveys = _send_and_fingerprint(
+        send_module, monkeypatch, _app(), {**options, "request_id": "second"},
+        confirm_adoption=lambda _role, _faces: pytest.fail("already stamped"),
     )
 
-    assert surveys == 2
+    assert report["adopted_sources"] == []
+    assert surveys == 1
+
+
+def test_automatic_domain_with_a_declared_domain_keeps_return_states_refusal(
+    send_module, tmp_path, monkeypatch
+):
+    # Send ignores the declared planes under an automatic domain; return_state
+    # still derives the throat fraction from them. On a whole linked throat
+    # that fraction resolves no throat face, so return_state refuses -- and
+    # Send must keep refusing, not stamp the hash its own survey would give.
+    design, app = _linked_cut_design(
+        send_module, retained_fraction=1.0, low=(-40.0, -90.0, 0.0), high=(40.0, 90.0, 120.0)
+    )
+    monkeypatch.setattr(send_module.wglink_core, "_design", lambda _app: design)
+    monkeypatch.setattr(send_module, "read_cut_provenance", lambda *_args: [])
+    options = {"output_folder": str(tmp_path), "capture_document": False,
+               "automatic_domain": True, "domain": ["y0"]}
+
+    assert send_module.return_state(app, options)["hash"] is None
+    # What reusing Send's own survey would have hashed (no declared planes).
+    assert send_module.return_state(app, {**options, "domain": None})["hash"]
+    with pytest.raises(send_module.wglink_core.WgLinkError, match="Could not fingerprint"):
+        send_module.send(app, options)

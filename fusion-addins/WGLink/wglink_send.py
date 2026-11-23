@@ -4913,8 +4913,9 @@ def send(
     _refuse_ambiguous_fem_drivers(region_exports, sources)
     mesh = _mesh_snapshot(design, sources, included_bodies, source_face_keys, face_members=face_members)
     # After ``_sources``, deliberately: the fingerprint is of the document as
-    # it now is. It must equal the heartbeat's ``return_state`` byte for byte,
-    # so the survey above is reused only where its inputs are exactly
+    # it now is. It must be exactly what ``return_state(app, options)`` gives
+    # (the heartbeat's token matches it when the heartbeat's options do), so
+    # the survey above is reused only where its inputs are exactly
     # ``return_state``'s: no adoption wrote stamps during it, and the throat
     # fractions came from the same planes (under an automatic domain Send
     # ignores a declared domain; ``return_state`` does not).
