@@ -205,12 +205,26 @@ def build_payload(bundle_path: Path, topology_path: Path) -> dict[str, Any]:
     if not np.all(np.isfinite(inner)):
         raise ResampleError("new grid inner_points contains non-finite coordinates")
 
+    outer: np.ndarray | None = None
+    if walls == 2:
+        raw_outer = bundle.grid.get("outer_points")
+        if raw_outer is None:
+            raise ResampleError("topology requests two walls but new grid has no outer_points")
+        outer = np.asarray(raw_outer, dtype=float)
+        if outer.shape != inner.shape or not np.all(np.isfinite(outer)):
+            raise ResampleError(
+                "new grid outer_points must be finite and match inner_points"
+            )
+
     # Keep the same rays an Insert keeps (select_rays: every corner, then an
     # even fill), so an Update cannot round a sharp mouth corner off. Sampling
     # a periodic cubic exactly at its own nodes returns those rays unchanged;
     # only a grid with fewer rays than the link's ring has to interpolate.
+    # A two-wall link (older Inserts only) keeps the corners of both walls:
+    # each ray's inner and outer stations are judged together.
+    corner_source = inner if outer is None else np.concatenate((inner, outer), axis=1)
     rays = (
-        list(select_rays(inner.tolist(), point_count))
+        list(select_rays(corner_source.tolist(), point_count))
         if inner.shape[0] >= point_count
         else list(range(inner.shape[0]))
     )
@@ -224,15 +238,7 @@ def build_payload(bundle_path: Path, topology_path: Path) -> dict[str, Any]:
     except ValueError as exc:
         raise ResampleError(f"could not resample inner_points: {exc}") from exc
     outer_points: np.ndarray | None = None
-    if walls == 2:
-        raw_outer = bundle.grid.get("outer_points")
-        if raw_outer is None:
-            raise ResampleError("topology requests two walls but new grid has no outer_points")
-        outer = np.asarray(raw_outer, dtype=float)
-        if outer.shape != inner.shape or not np.all(np.isfinite(outer)):
-            raise ResampleError(
-                "new grid outer_points must be finite and match inner_points"
-            )
+    if outer is not None:
         try:
             outer_points = resample_point_grid(
                 outer[rays] if len(rays) == point_count else outer,

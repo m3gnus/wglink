@@ -1168,12 +1168,92 @@ def test_thinning_keeps_every_corner_ray_on_odd_indices():
     assert max(gaps) <= 2  # the remaining budget is spread, not bunched
 
 
+def _polygon_rings(vertices: list, per_edge: int, n_length: int = 3) -> list:
+    """A prism ring sampled ``per_edge`` rays per polygon edge, vertex first."""
+
+    ring = []
+    for k, (x0, y0) in enumerate(vertices):
+        x1, y1 = vertices[(k + 1) % len(vertices)]
+        for j in range(per_edge):
+            t = j / per_edge
+            ring.append([x0 + t * (x1 - x0), y0 + t * (y1 - y0)])
+    return [[[x, y, float(station)] for station in range(n_length)] for x, y in ring]
+
+
+def _circle_rings(n_phi: int, n_length: int = 3) -> list:
+    return [
+        [
+            [100.0 * math.cos(2 * math.pi * ray / n_phi), 100.0 * math.sin(2 * math.pi * ray / n_phi), float(station)]
+            for station in range(n_length)
+        ]
+        for ray in range(n_phi)
+    ]
+
+
 def test_more_corners_than_budget_keeps_the_sharpest():
+    """A 60/120-degree rhombus: the 60-degree corners turn 120, the others 60."""
+
     from wglink_bundle import select_rays
 
-    points = _rectangle_rings(12, (1, 4, 7, 10))
-    assert set(select_rays(points, 3)) <= {1, 4, 7, 10}
-    assert len(select_rays(points, 3)) == 3
+    rhombus = [[0.0, 0.0], [100.0, 0.0], [150.0, 50.0 * math.sqrt(3)], [50.0, 50.0 * math.sqrt(3)]]
+    points = _polygon_rings(rhombus, 6)  # vertices at rays 0, 6, 12, 18
+    assert select_rays(points, 2) == (0, 12)
+    assert select_rays(points, 3) == (0, 6, 12)  # the 60-degree tier is thinned by index
+
+
+def test_equally_sharp_corners_over_budget_are_thinned_evenly():
+    """A coarse regular polygon flags every ray; ties break by index, evenly,
+    so the ring keeps every other ray instead of one side."""
+
+    from wglink_bundle import select_rays
+
+    assert select_rays(_circle_rings(12), 6) == (0, 2, 4, 6, 8, 10)
+    assert select_rays(_circle_rings(16), 8) == (0, 2, 4, 6, 8, 10, 12, 14)
+
+
+def test_a_repeated_point_is_one_corner_and_a_near_repeat_none():
+    from wglink_bundle import _ray_turns_degrees, select_rays
+
+    points = _rectangle_rings(112, (17, 39, 73, 95))
+    points[18] = [list(point) for point in points[17]]  # the corner written twice
+    turns = _ray_turns_degrees(points)
+    assert turns[17] == pytest.approx(90.0, abs=1.0)
+    assert turns[18] == 0.0
+    assert {17, 39, 73, 95} <= set(select_rays(points, 64))
+
+    circle = _circle_rings(128)
+    circle[5] = [[x + 1e-7, y, z] for x, y, z in circle[4]]
+    assert max(_ray_turns_degrees(circle)) < 20.0
+    assert select_rays(circle, 32) == tuple(range(0, 128, 4))
+
+
+@pytest.mark.parametrize(
+    "points, count",
+    [
+        (_rectangle_rings(112, (17, 39, 73, 95)), 64),  # ICW: odd-index corners
+        (_rectangle_rings(112, (0, 27, 56, 83)), 64),  # a corner on ray 0 (wraparound)
+        (_rectangle_rings(120, ()), 64),  # corners between rays: both neighbours turn
+        (_rectangle_rings(12, (1, 4, 7, 10)), 4),  # exactly as many corners as points
+        (_polygon_rings([[0.0, 0.0], [100.0, 0.0], [100.0, 1.0]], 30), 16),  # adjacent sharp rays
+        (_circle_rings(96), 64),  # no corner
+        (_circle_rings(40), 64),  # fewer rays than points: every ray
+    ],
+)
+def test_select_rays_invariants(points, count):
+    from wglink_bundle import CORNER_TURN_DEGREES, _ray_turns_degrees, select_rays
+
+    n_phi = len(points)
+    rays = select_rays(points, count)
+    corners = [ray for ray, turn in enumerate(_ray_turns_degrees(points)) if turn > CORNER_TURN_DEGREES]
+    assert list(rays) == sorted(set(rays))
+    assert len(rays) == min(n_phi, count)
+    assert rays == select_rays(points, count)
+    if len(corners) <= count:
+        assert set(corners) <= set(rays)
+        gaps = [(rays[(k + 1) % len(rays)] - rays[k]) % n_phi or n_phi for k in range(len(rays))]
+        assert max(gaps) <= math.ceil(n_phi / count) + 1
+    plan = plan_sections(n_phi, len(points[0]), inner_points=points, max_points=count)
+    assert plan.ray_indices == rays
 
 
 def test_curvature_section_plan_selects_a_sharp_knee_deterministically():

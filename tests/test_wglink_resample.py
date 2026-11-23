@@ -21,6 +21,10 @@ from hornlab_mesher.grid_resample import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "wglink_resample.py"
+# The add-in modules (select_rays, read_bundle) import on their own, without
+# relying on _load_script() having put this folder on sys.path first.
+sys.path.insert(0, str(ROOT / "fusion-addins" / "WGLink"))
+from wglink_bundle import select_rays  # noqa: E402
 
 
 def _load_script(name: str = "wglink_resample"):
@@ -57,9 +61,14 @@ def _write_bundle(
     outer: bool = False,
     nonfinite: bool = False,
     step: bool = True,
+    points: list | None = None,
+    outer_override: list | None = None,
 ) -> tuple[Path, dict]:
     path.mkdir()
-    points = _points(n_phi, n_length)
+    if points is None:
+        points = _points(n_phi, n_length)
+    else:
+        n_phi, n_length = len(points), len(points[0])
     if nonfinite:
         points[0][1][0] = math.nan
     outer_points = None
@@ -67,6 +76,8 @@ def _write_bundle(
         outer_points = np.asarray(points, dtype=float)
         outer_points[..., :2] *= 1.2
         outer_points = outer_points.tolist()
+    if outer_override is not None:
+        outer_points = outer_override
     ring_z = [float(np.mean(np.asarray(points)[:, index, 2])) for index in range(n_length)]
     grid = {
         "build_mode": "freestanding" if outer else "enclosure",
@@ -156,26 +167,42 @@ def _write_topology(
 def _kept_rays(grid: dict, count: int) -> np.ndarray:
     """The grid rays an Update keeps: the same select_rays an Insert uses."""
 
-    from wglink_bundle import select_rays
-
     inner = np.asarray(grid["inner_points"])
     return inner[list(select_rays(inner.tolist(), count))]
 
 
-def test_update_keeps_grid_rays_and_every_corner(tmp_path):
-    """Update samples the new grid at its own rays, corners included, never
-    between them: a sharp mouth corner survives exactly."""
+def test_update_keeps_every_corner_and_the_rays_insert_kept(tmp_path):
+    """A rectangle mouth (112 rays, corners on odd indices) updated into a
+    64-point link: every corner survives exactly at every section, and the
+    Update samples the very rays an Insert of the same grid lofts through."""
 
-    from wglink_bundle import select_rays
+    from test_wglink_bundle import _rectangle_rings
+    from wglink_bundle import plan_sections
 
+    corners = (17, 39, 73, 95)
     module = _load_script()
-    bundle, grid = _write_bundle(tmp_path / "new.wglink")
-    topology = _write_topology(tmp_path / "topology.json")
-    payload = module.build_payload(bundle, topology)
+    bundle, grid = _write_bundle(
+        tmp_path / "new.wglink", points=_rectangle_rings(112, corners, n_length=4)
+    )
+    topology = _write_topology(
+        tmp_path / "topology.json", point_count=64, positions=[0.0, 0.4, 1.0]
+    )
     inner = np.asarray(grid["inner_points"])
-    rays = list(select_rays(inner.tolist(), 5))
-    # Station 0 is arc position 0: exactly the kept rays' throat points.
-    assert np.asarray(payload["points"])[:, 0] == pytest.approx(inner[rays, 0], abs=1e-9)
+
+    payload = module.build_payload(bundle, topology)
+
+    insert_rays = plan_sections(112, 4, inner_points=inner.tolist()).ray_indices
+    assert len(insert_rays) == 64 and set(corners) <= set(insert_rays)
+    points = np.asarray(payload["points"])
+    assert points.shape == (64, 3, 3)
+    # The rings are prisms (same outline at every station), so each section
+    # must hold the kept rays' outline unchanged, corners included.
+    for section in range(3):
+        assert points[:, section, :2] == pytest.approx(inner[list(insert_rays), 0, :2], abs=1e-9)
+    for corner in corners:
+        assert points[insert_rays.index(corner), :, :2] == pytest.approx(
+            np.repeat(inner[[corner], 0, :2], 3, axis=0), abs=1e-9
+        )
 
 
 def test_payload_shape_counts_and_stored_arc_positions_are_honoured(tmp_path):
@@ -306,6 +333,35 @@ def test_two_wall_payload_resamples_outer_without_adding_overshoot_section(tmp_p
     assert payload["overshoot_mm"] == 2.5
     assert payload["sections"] == 3
     assert outer.shape == (5, 3, 3)
+
+
+def test_two_wall_update_keeps_the_outer_walls_corners(tmp_path):
+    """An older two-wall link: a round inner wall inside a rectangular outer
+    wall. The outer corners decide the kept rays as well as the inner ones."""
+
+    from test_wglink_bundle import _rectangle_rings
+
+    corners = (17, 39, 73, 95)
+    module = _load_script()
+    inner = [
+        [[60.0 * math.cos(2 * math.pi * ray / 112), 60.0 * math.sin(2 * math.pi * ray / 112), float(z)] for z in range(4)]
+        for ray in range(112)
+    ]
+    outer = _rectangle_rings(112, corners, n_length=4)
+    bundle, _grid = _write_bundle(
+        tmp_path / "new.wglink", outer=True, points=inner, outer_override=outer
+    )
+    topology = _write_topology(
+        tmp_path / "topology.json", point_count=64, walls=2, has_outer=True
+    )
+
+    payload = module.build_payload(bundle, topology)
+
+    rays = select_rays(np.concatenate((np.asarray(inner), np.asarray(outer)), axis=1).tolist(), 64)
+    assert set(corners) <= set(rays)
+    outer_points = np.asarray(payload["outer_points"])
+    for corner in corners:
+        assert outer_points[rays.index(corner), 0, :2] == pytest.approx(outer[corner][0][:2], abs=1e-9)
 
 
 def test_check_points_are_raw_new_grid_points_strictly_between_sections(tmp_path):

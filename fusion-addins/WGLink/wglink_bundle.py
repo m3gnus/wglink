@@ -1213,24 +1213,45 @@ def effective_parameters(bundle: Bundle, prefix: str) -> dict[str, Parameter]:
 #: it. Smooth sampling turns a few degrees per ray (5-12 measured on WG's CAD
 #: grids); a sharp rectangle corner turns 90.
 CORNER_TURN_DEGREES = 20.0
+#: Ring points closer than this (mm) are one point: a corner written twice is
+#: one corner, and a near-repeat is not a corner.
+COINCIDENT_MM = 1e-6
+#: Turns are compared at this many decimals of a degree, so equally sharp
+#: corners tie exactly (and break by index) whatever libm computed them.
+TURN_DECIMALS = 3
 
 
 def _ray_turns_degrees(points: Sequence[Sequence[Sequence[float]]]) -> list[float]:
-    """Each ray's largest turning angle between its ring neighbours, over all stations."""
+    """Each ray's largest turning angle over all stations, rounded to ``TURN_DECIMALS``.
+
+    A point within ``COINCIDENT_MM`` of its ring predecessor repeats it: it
+    does not turn, and the predecessor measures its turn past it.
+    """
 
     n_phi = len(points)
     turns = [0.0] * n_phi
     for station in range(len(points[0])):
-        ring = [points[ray][station] for ray in range(n_phi)]
+        ring = [[float(value) for value in points[ray][station]] for ray in range(n_phi)]
         for ray in range(n_phi):
-            before, here, after = ring[ray - 1], ring[ray], ring[(ray + 1) % n_phi]
-            incoming = [float(here[axis]) - float(before[axis]) for axis in range(3)]
-            outgoing = [float(after[axis]) - float(here[axis]) for axis in range(3)]
-            norm = math.sqrt(sum(v * v for v in incoming)) * math.sqrt(sum(v * v for v in outgoing))
-            if norm <= 1e-12:
+            here, before = ring[ray], ring[ray - 1]
+            if math.dist(before, here) <= COINCIDENT_MM:
                 continue
+            after = next(
+                (
+                    ring[(ray + step) % n_phi]
+                    for step in range(1, n_phi)
+                    if math.dist(ring[(ray + step) % n_phi], here) > COINCIDENT_MM
+                ),
+                None,
+            )
+            if after is None:
+                continue
+            incoming = [here[axis] - before[axis] for axis in range(3)]
+            outgoing = [after[axis] - here[axis] for axis in range(3)]
+            norm = math.sqrt(sum(v * v for v in incoming)) * math.sqrt(sum(v * v for v in outgoing))
             cosine = sum(a * b for a, b in zip(incoming, outgoing)) / norm
-            turns[ray] = max(turns[ray], math.degrees(math.acos(max(-1.0, min(1.0, cosine)))))
+            turn = round(math.degrees(math.acos(max(-1.0, min(1.0, cosine)))), TURN_DECIMALS)
+            turns[ray] = max(turns[ray], turn)
     return turns
 
 
@@ -1238,30 +1259,56 @@ def _even_ray_indices(n_phi: int, count: int) -> tuple[int, ...]:
     return tuple(sorted({index * n_phi // count for index in range(count)}))
 
 
+def _corner_rays(points: Sequence[Sequence[Sequence[float]]], count: int) -> list[int]:
+    """At most ``count`` corner rays, sorted.
+
+    Should there be more corners than ``count``, whole sharpness tiers are
+    kept, sharpest first, and the tier that does not fit is thinned evenly by
+    index (a coarse regular polygon keeps every other ray, not one side).
+    """
+
+    turns = _ray_turns_degrees(points)
+    corners = [ray for ray, turn in enumerate(turns) if turn > CORNER_TURN_DEGREES]
+    if len(corners) <= count:
+        return corners
+    kept: list[int] = []
+    for sharpness in sorted({turns[ray] for ray in corners}, reverse=True):
+        room = count - len(kept)
+        if room <= 0:
+            break
+        tier = [ray for ray in corners if turns[ray] == sharpness]
+        if len(tier) > room:
+            tier = [tier[index] for index in _even_ray_indices(len(tier), room)]
+        kept.extend(tier)
+    return sorted(kept)
+
+
 def select_rays(
-    inner_points: Sequence[Sequence[Sequence[float]]], count: int
+    inner_points: Sequence[Sequence[Sequence[float]]] | None,
+    count: int,
+    *,
+    n_phi: int | None = None,
 ) -> tuple[int, ...]:
     """The ``count`` rays a ring is fitted through: every corner, then even fill.
 
-    Every ray that turns by more than ``CORNER_TURN_DEGREES`` survives (the
-    sharpest first, should there be more corners than the budget). The rest
+    Every ray that turns by more than ``CORNER_TURN_DEGREES`` survives (see
+    ``_corner_rays`` should there be more corners than the budget). The rest
     of the budget is spread between consecutive kept rays in proportion to
     the number of grid rays between them, evenly by index, so the grid's own
-    angular density (denser at corner arcs) carries over. With no corner this
-    is an even index thinning from ray 0. Deterministic.
+    angular density (denser at corner arcs) carries over. With no corner, or
+    with no grid (``inner_points`` None, ``n_phi`` given), this is an even
+    index thinning from ray 0. Deterministic.
     """
 
-    n_phi = len(inner_points)
+    if inner_points is not None:
+        n_phi = len(inner_points)
+    if n_phi is None:
+        raise WgLinkError("select_rays needs inner_points or n_phi")
     if count >= n_phi:
         return tuple(range(n_phi))
-    turns = _ray_turns_degrees(inner_points)
-    corners = sorted(
-        (ray for ray in range(n_phi) if turns[ray] > CORNER_TURN_DEGREES),
-        key=lambda ray: (-turns[ray], ray),
-    )[:count]
-    if not corners:
+    kept = _corner_rays(inner_points, count) if inner_points is not None else []
+    if not kept:
         return _even_ray_indices(n_phi, count)
-    kept = sorted(corners)
     gaps = [((kept[(k + 1) % len(kept)] - kept[k]) % n_phi or n_phi) for k in range(len(kept))]
     remaining = count - len(kept)
     interior = [gap - 1 for gap in gaps]
@@ -1402,11 +1449,11 @@ def plan_sections(
     # Rays: the whole point budget, with every corner ray kept (select_rays).
     # This replaced a power-of-two stride, which kept 42 of 168 rays or 36 of
     # 72 and dropped the sharp mouth corners of a rectangular morph whenever
-    # they sat on a skipped index (3 mm off on the ICW fixture). Rings still
-    # use a power-of-two stride: 108 rings use stride 8 (15 explicit sections
-    # including the final ring).
-    ray_indices = select_rays(inner_points, max_points) if inner_points is not None \
-        else _even_ray_indices(n_phi, min(n_phi, max_points))
+    # they sat on a skipped index (3 mm off on the ICW fixture). Rings follow
+    # the grid's curvature (_curvature_ring_indices) whenever a grid is given,
+    # as every Insert does; only a count-only call without a grid uses a
+    # power-of-two ring stride (108 rings: stride 8, 15 sections).
+    ray_indices = select_rays(inner_points, max_points, n_phi=n_phi)
     points_per_ring = len(ray_indices)
     ring_stride = 1
     indices = _ring_indices(n_length, ring_stride)

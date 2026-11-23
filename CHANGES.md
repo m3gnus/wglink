@@ -6,7 +6,9 @@
   when they thin Waveguide Generator's grid to Fusion's 64-point ring, and spread the remaining points
   between them. Insert now uses the full 64 points; it used to thin by a power of two (for example 36 of
   72 rays) and could cut a mouth corner by about 3 mm. Update keeps the link's point count and picks the
-  same kind of rays from the new grid instead of interpolating between them.
+  same rays an Insert would from the new grid instead of interpolating between them. A link inserted
+  before this change keeps its point count on Update, but its fit points move to the corner-aware rays,
+  so a fit point's number can name a different ray than before.
 - Reads WGLink bundle format 1.2, which Waveguide Generator writes without `waveguide.step`: the body
   has always been lofted from `point-grid.json`, and the bundle no longer pays for a STEP nobody read.
   Bundles from earlier versions, which carry the STEP, still read and update. Insert and Update report no
