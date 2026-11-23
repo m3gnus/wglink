@@ -60,8 +60,12 @@ def remember(folder: Path, request_id: str, manifest_hash: str, document: str | 
     inbox._write_json_atomically(folder / FILENAME, {'records': rows[-50:]})
 
 
-def learn(folder: Path | None, document: str | None, geometry: Any,
-          mesh: Mapping[str, Any], sources: list) -> dict | None:
+def latest(folder: Path | None, document: str | None) -> dict | None:
+    """Fold WG's finished statuses into the history once; this document's newest measured row.
+
+    Reads the history and the status of each unsettled row. Sources & Mesh…
+    calls it once per open and judges each edit with :func:`matched`.
+    """
     if folder is None or not document:
         return None
     rows = _load(folder)
@@ -91,7 +95,11 @@ def learn(folder: Path | None, document: str | None, geometry: Any,
     _CALIBRATION[:] = [row['calibration'] for row in rows if isinstance(row.get('calibration'), dict)]
     if changed:
         inbox._write_json_atomically(folder / FILENAME, {'records': rows})
-    found = next((row for row in reversed(rows) if row.get('document') == digest(document) and row.get('mesh')), None)
+    return next((row for row in reversed(rows) if row.get('document') == digest(document) and row.get('mesh')), None)
+
+
+def matched(found: Mapping[str, Any] | None, geometry: Any, mesh: Mapping[str, Any], sources: list) -> dict | None:
+    """``found`` (from :func:`latest`) marked with whether it was this geometry and these settings."""
     if found is None:
         return None
     return {**found, 'matches': geometry is not None and found['geometry'] == digest(geometry)

@@ -89,6 +89,10 @@ class MeshDialogState:
         self.notice = ""
         # Read-only texts as last set: Fusion reports every set as an input change.
         self.shown = {}
+        # What the estimate needs that no edit in this dialog changes -- the
+        # scope's face area, the model's revision key, WG's limits and the
+        # mesh history -- read once per open (see _open_inputs).
+        self.open_inputs = None
 
 
 def _mesh_faces(entities):
@@ -563,15 +567,15 @@ def _mesh_dialog_errors(sources, groups, mesh, state):
     return [finding["message"] for finding in _mesh_dialog_findings(sources, groups, mesh, state)]
 
 
-def _mesh_snapshot_values(sources, groups, mesh):
+def _mesh_snapshot_values(sources, groups, mesh, *, face_area=None):
     body_names = {wglink_send._face_key(face): str(getattr(getattr(face, "body", None), "name", "body"))
                   for row in [*sources, *groups] for face in row["faces"]}
     measured = [{**source, "suggested_resolution_mm": source["size_mm"],
-                 "observed": wglink_send._observed(source["faces"], body_names)} for source in sources]
+                 "observed": wglink_send._observed(source["faces"], body_names, face_area)} for source in sources]
     result = {**mesh, "source_size_mm": {source["id"]: source["size_mm"] for source in sources},
               "surface_groups": [{"group_id": group["group_id"], "name": group["name"],
                   "size_mm": group["size_mm"], "selectors": {"appearance_labels": [wglink_author.group_appearance_name(group["group_id"])]},
-                  "observed": wglink_send._observed(group["faces"], body_names)} for group in groups]}
+                  "observed": wglink_send._observed(group["faces"], body_names, face_area)} for group in groups]}
     wglink_mesh.validate_settings({"schema": 1, **result})
     return measured, result
 
@@ -587,6 +591,35 @@ def _show(inputs, state, input_id, text):
             item.formattedText = text
         finally:
             state.restoring = restoring
+
+
+def _open_inputs(state):
+    """The estimate's model-side inputs, read on the first render after the dialog opens.
+
+    The dialog is modal: the model, WG's advertised limits and the solves it
+    has finished do not change under it, so each edit reuses these instead of
+    re-reading files and walking the design. ``area`` and ``revision`` are
+    filled the first time an estimate is made (``revision`` with the design it was read from);
+    ``face_area`` measures each face once.
+    """
+    if state.open_inputs is None:
+        ipc = wglink_workspace.ipc_folder()
+        learned = None
+        try:
+            learned = wglink_mesh.history.latest(ipc, state.services.active_document_id())
+        except OSError:
+            state.services.log("Could not update mesh calibration.")
+        areas = {}
+
+        def face_area(face):
+            key = wglink_send._face_key(face)
+            if key not in areas:
+                areas[key] = wglink_send._face_area(face)
+            return areas[key]
+
+        state.open_inputs = {"limits": wglink_inbox.wg_mesh_limits(ipc), "learned": learned,
+                             "face_area": face_area}
+    return state.open_inputs
 
 
 def _sync_mesh_dialog(inputs, state):
@@ -607,24 +640,29 @@ def _sync_mesh_dialog(inputs, state):
         if (source["size_mm"] is not None and wall is not None and math.isfinite(wall)
                 and 0 < wall < source["size_mm"] and math.isfinite(source["size_mm"])):
             warnings.append(f"{_row_label('source', source)}: {source['size_mm']:g} mm is coarser than the walls ({mesh['wall_size_mm']:g} mm); it will be meshed at {mesh['wall_size_mm']:g} mm.")
-    limits = wglink_inbox.wg_mesh_limits(wglink_workspace.ipc_folder())
+    cached = _open_inputs(state)
+    limits = cached["limits"]
     limit = wglink_protocol.solved_triangle_limit(limits)
     limit_text = "" if limit is None else f" Limit {limit:,}."
     estimate_text = f"An estimate is available when the settings are valid.{limit_text}"
     if not errors:
         try:
-            measured, snapshot = _mesh_snapshot_values(sources, groups, mesh)
+            measured, snapshot = _mesh_snapshot_values(sources, groups, mesh, face_area=cached["face_area"])
             bodies = state.context.get("estimate_bodies", [])
-            area = sum(wglink_send._face_area(face) for face in _mesh_faces(bodies))
-            estimate = wglink_mesh.estimate_triangles(area, measured, snapshot)
+            if cached.get("area") is None:
+                cached["area"] = sum(cached["face_area"](face) for face in _mesh_faces(bodies))
+            estimate = wglink_mesh.estimate_triangles(cached["area"], measured, snapshot)
             memberships = {**{"source:" + row["id"]: row["faces"] for row in sources},
                            **{"group:" + row["group_id"]: row["faces"] for row in groups}}
-            learned = None
-            try:
-                learned = wglink_mesh.history.learn(wglink_workspace.ipc_folder(), state.services.active_document_id(),
-                    wglink_send.mesh_geometry_key(wglink_core._design(adsk.core.Application.get()), bodies, memberships), snapshot, measured)
-            except OSError:
-                state.services.log("Could not update mesh calibration.")
+            if "revision" not in cached:
+                design = wglink_core._design(adsk.core.Application.get())
+                cached["design"] = design
+                cached["revision"] = wglink_send.design_revision_key(design, require_revisions=True)
+            design = cached["design"]
+            learned = wglink_mesh.history.matched(
+                cached["learned"],
+                wglink_send.mesh_geometry_key(design, bodies, memberships, revision=cached["revision"]),
+                snapshot, measured)
             display = wglink_mesh.estimate_display(estimate, symmetry=mesh["symmetry"], limits=limits,
                 drawn_fraction=state.context.get("drawn_fraction", 1.0), learned=learned)
             colour = {"amber": "#b77900", "green": "#287a38"}.get(display["colour"])

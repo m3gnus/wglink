@@ -1197,6 +1197,7 @@ def test_mesh_dialog_learns_actual_count_and_invalidates_an_unsaved_face_swap(sc
     module.wglink_mesh.history.remember(tmp_path, 'solve1', 'sha256:one', 'doc',
         evidence['geometry'], snapshot, measured, evidence['estimate'])
     status(tmp_path)
+    state.open_inputs = None  # as on the next open: the history is read once per open
     module.wglink_mesh_dialog._sync_mesh_dialog(inputs, state)
     text = items['mesh_estimate'].formattedText
     assert 'Last WG mesh: 19,812 triangles (quarter model)' in text and '–' not in text
@@ -1235,8 +1236,9 @@ def test_no_valid_advertised_limit_means_no_limit_claim_comparison_or_colour(sce
 def test_history_io_is_advisory_and_advertised_limits_reach_the_dialog(scene, monkeypatch):
     module = scene.module
     inputs, items, state = build(scene)
-    monkeypatch.setattr(module.wglink_mesh.history, 'learn', lambda *_a, **_kw: (_ for _ in ()).throw(OSError('read only')))
+    monkeypatch.setattr(module.wglink_mesh.history, 'latest', lambda *_a, **_kw: (_ for _ in ()).throw(OSError('read only')))
     monkeypatch.setattr(module.wglink_inbox, 'wg_mesh_limits', lambda *_a: {'solvedTriangles': 1, 'fullDomainWarning': 1})
+    state.open_inputs = None  # read again, as on the next open
     assert module.wglink_mesh_dialog._sync_mesh_dialog(inputs, state)
     text = items['mesh_estimate'].formattedText
     assert 'About' in text and 'Limit 1.' in text
@@ -1433,3 +1435,32 @@ def test_orphan_paint_beside_saved_zones_shows_and_save_clears_or_keeps_it(scene
     if not keep:
         assert scene.faces[2].override is None
     module.wglink_send._mesh_snapshot(scene.design, [], [scene.cabinet], set())
+
+
+def test_edits_reuse_what_the_dialog_read_when_it_opened(scene, monkeypatch, tmp_path):
+    """B4: face areas, the design walk, WG's limits and the mesh history are read once per open."""
+
+    module = scene.module
+    scene.cabinet.revisionId = "revision-1"
+    scene.cabinet.entityToken = "cabinet"
+    monkeypatch.setattr(module.wglink_workspace, "ipc_folder", lambda **_kw: tmp_path)
+    reads = []
+
+    def counted(owner, name):
+        real = getattr(owner, name)
+        monkeypatch.setattr(owner, name, lambda *a, **k: reads.append(name) or real(*a, **k))
+
+    counted(module.wglink_send, "_face_area")
+    counted(module.wglink_send, "design_revision_key")
+    counted(module.wglink_inbox, "wg_mesh_limits")
+    counted(module.wglink_mesh.history, "latest")
+    inputs, items, state = build(scene)
+    opened = sorted(set(reads))
+    assert opened == ["_face_area", "design_revision_key", "latest", "wg_mesh_limits"]
+    reads.clear()
+    for size in (3, 4, 5):
+        items["mesh_source_size_1"].value = size
+        change(scene, inputs, items, state, "mesh_source_size_1")
+        assert module.wglink_mesh_dialog._sync_mesh_dialog(inputs, state)
+        assert "About" in items["mesh_estimate"].formattedText
+    assert reads == []

@@ -108,7 +108,7 @@ def test_learning_is_bound_to_request_document_geometry_and_settings(tmp_path, s
     estimate = {'full': 80000, 'half': 40000, 'quarter': 20000}
     history.remember(tmp_path, 'solve1', 'sha256:one', 'doc1', geometry, mesh, [], estimate)
     status(tmp_path, state=state)
-    learned = history.learn(tmp_path, 'doc1', geometry, mesh, [])
+    learned = history.matched(history.latest(tmp_path, 'doc1'), geometry, mesh, [])
     assert learned['matches'] and history.matching_fraction(learned) == .25
     assert learned['calibration']['estimated'] == 20000
     assert learned['calibration']['actual'] == 19812
@@ -118,13 +118,13 @@ def test_learning_is_bound_to_request_document_geometry_and_settings(tmp_path, s
     assert not protocol.user_text_violations(display['text'])
     for current_mesh, current_geometry in (({**mesh, 'wall_size_mm': 30}, geometry),
                                            (mesh, [['body1', 'revision2', True]]), (mesh, None)):
-        stale = history.learn(tmp_path, 'doc1', current_geometry, current_mesh, [])
+        stale = history.matched(history.latest(tmp_path, 'doc1'), current_geometry, current_mesh, [])
         assert history.matching_fraction(stale) is None
         display = model.estimate_display(estimate, learned=stale)
         assert '20,000 – 80,000' in display['text'] and 'Last WG mesh:' not in display['text']
         assert 'Last time Waveguide Generator used a quarter model.' in display['text']
         assert not protocol.user_text_violations(display['text'])
-    assert history.learn(tmp_path, 'doc2', geometry, mesh, []) is None
+    assert history.matched(history.latest(tmp_path, 'doc2'), geometry, mesh, []) is None
 
 
 @pytest.mark.parametrize('change', ['manifest', 'request', 'state'])
@@ -133,7 +133,7 @@ def test_unrelated_status_never_teaches_a_fraction(tmp_path, change):
     history.remember(tmp_path, 'solve1', 'sha256:one', 'doc', ['body'], mesh, [], {'full': 100})
     status(tmp_path, **{'manifest': 'sha256:other'} if change == 'manifest' else
            {'request': 'other'} if change == 'request' else {'state': 'preparing'})
-    assert history.learn(tmp_path, 'doc', ['body'], mesh, []) is None
+    assert history.matched(history.latest(tmp_path, 'doc'), ['body'], mesh, []) is None
 
 
 def test_cuts_cover_whole_drawn_scope():
@@ -169,7 +169,7 @@ def test_matching_evidence_can_reduce_a_drawn_half_further_without_double_reduci
     estimate = {'full': 40000, 'half': 20000, 'quarter': 10000}
     history.remember(tmp_path, 'solve1', 'sha256:one', 'doc', ['body'], mesh, [], estimate, drawn_fraction=.5)
     status(tmp_path, fraction=.25)
-    learned = history.learn(tmp_path, 'doc', ['body'], mesh, [])
+    learned = history.matched(history.latest(tmp_path, 'doc'), ['body'], mesh, [])
     assert history.matching_fraction(learned) == .5
     display = model.estimate_display(estimate, drawn_fraction=.5, learned=learned)
     assert 'About 20,000 triangles' in display['text'] and '–' not in display['text']

@@ -3269,8 +3269,9 @@ def _source_ids(role: str, used: set[str]) -> tuple[str, str]:
     return wglink_author.source_ids(role, used)
 
 
-def _observed(faces: list[object], face_bodies: dict[tuple[str, object], str]) -> dict[str, Any]:
-    areas = [_face_area(face) for face in faces]
+def _observed(faces: list[object], face_bodies: dict[tuple[str, object], str],
+              face_area: Callable[[object], float] | None = None) -> dict[str, Any]:
+    areas = [(face_area or _face_area)(face) for face in faces]
     return {
         "face_count": len(faces),
         "total_area_mm2": sum(areas),
@@ -5131,10 +5132,20 @@ def design_revision_key(design: object, *, require_revisions: bool = False) -> o
         return None
 
 
+_UNREAD = object()
+
+
 def mesh_geometry_key(design: object, scope_bodies: list[object],
-                      face_members: dict[str, list[object]] | None = None) -> object:
-    """Complete model revisions plus the exact scope and face memberships."""
-    revision = design_revision_key(design, require_revisions=True)
+                      face_members: dict[str, list[object]] | None = None,
+                      *, revision: object = _UNREAD) -> object:
+    """Complete model revisions plus the exact scope and face memberships.
+
+    ``revision`` is a ``design_revision_key(design, require_revisions=True)``
+    the caller already read for this unchanged model (Sources & Mesh… reads
+    it once per open); by default it is read here.
+    """
+    if revision is _UNREAD:
+        revision = design_revision_key(design, require_revisions=True)
     if revision is None or not revision[0]:
         return None
     try:
