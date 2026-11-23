@@ -39,6 +39,36 @@ def test_wg_ingress_profile(case):
     assert actual == case["expected"]
 
 
+@pytest.mark.parametrize(
+    "included_reason",
+    [{"external_reference": "resolved-stale"}, {"severity": "degraded"}],
+    ids=["stale_external_reference", "degraded_included_body"],
+)
+def test_writer_and_ingress_agree_on_included_degraded_reasons(included_reason):
+    """WG's ingress must accept every scope status the add-in writer accepts.
+
+    The same contract lives in WG's vendored copy and is tested there too.
+    """
+    base = json.loads((ORACLE / "wg_ingress_cases.json").read_text("utf-8"))[0]["manifest"]
+    verdicts = {}
+    for status in ("degraded", "clean"):
+        manifest = json.loads(json.dumps(base))
+        manifest["scope"]["included"][0].update(included_reason)
+        manifest["scope"]["status"] = status
+        for profile in (protocol.ADDIN_WRITER, protocol.WG_INGRESS):
+            try:
+                protocol.validate_structure(manifest, profile)
+                verdicts[profile, status] = True
+            except protocol.ProtocolValidationError:
+                verdicts[profile, status] = False
+    assert verdicts == {
+        (protocol.ADDIN_WRITER, "degraded"): True,
+        (protocol.WG_INGRESS, "degraded"): True,
+        (protocol.ADDIN_WRITER, "clean"): False,
+        (protocol.WG_INGRESS, "clean"): False,
+    }
+
+
 def test_canonical_json_profiles_preserve_bytes_and_nan_policy():
     value = {"é": -0.0, "x": "雪"}
     assert protocol.canonical_json(value, protocol.UTF8_STRICT).encode().hex() == (
