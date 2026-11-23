@@ -53,14 +53,14 @@ if __package__:
         read_bundle,
         refreshed_body_evidence,
         rollback_target,
-        shift_points_y,
         tag_verdict,
         throat_area_mm2,
         throat_origin_bundle,
         throat_origin_link,
         transform_points,
-        update_offset_mm,
-        with_link_offset,
+        lift_bundle,
+        lift_resampled,
+        update_lift_mm,
     )
 else:
     import wglink_activity
@@ -87,14 +87,14 @@ else:
         read_bundle,
         refreshed_body_evidence,
         rollback_target,
-        shift_points_y,
         tag_verdict,
         throat_area_mm2,
         throat_origin_bundle,
         throat_origin_link,
         transform_points,
-        update_offset_mm,
-        with_link_offset,
+        lift_bundle,
+        lift_resampled,
+        update_lift_mm,
     )
 
 
@@ -152,6 +152,9 @@ _PAYLOAD_KEYS = {
     "wrapper",
     "source_role",
     "throat_z_mm",
+    # "throat-origin" on a link Insert built from a format 1.3 bundle; absent
+    # on a link built in a placed frame (wglink_bundle.throat_origin_link).
+    "link_frame",
     "entity_tokens",
     "timeline_start",
     "timeline_end",
@@ -3526,9 +3529,13 @@ def _validate_enclosure_placement(bundle: object) -> None:
     if x0 >= 0.0 or y0 >= 0.0:
         vertical_offset = float(bundle.grid.get("vertical_offset_mm", 0.0))
         vertical_recovery = (
-            " The realized enc_y0 already includes the "
-            f"{vertical_offset:g} mm vertical offset; reduce that offset or "
-            "increase the bottom enclosure margin until enc_y0 is negative."
+            " This model places the throat "
+            f"{vertical_offset:g} mm above the component origin: it was saved by "
+            "an older Waveguide Generator, or it updates a link inserted before WG "
+            "put the throat at the origin, which keeps its offset. Insert the design "
+            "again from the current Waveguide Generator (Detach the old link first) "
+            "to put the throat at the origin, or increase the bottom enclosure "
+            "margin until enc_y0 is negative."
             if y0 >= 0.0 and vertical_offset != 0.0
             else ""
         )
@@ -4127,16 +4134,17 @@ def update(
     # enclosure dimension and user feature that names its parameters.
     parameter_prefix = _record_parameter_prefix(record["payload"])
     # Keep the link where Insert built it: a link at the throat origin stays
-    # there, and a link built at a vertical offset keeps that offset when a
-    # throat-origin bundle (format 1.3) updates it, so neither its geometry
-    # nor the user's features on it move.
+    # there, and a link built in a placed frame keeps its offset and throat
+    # station when a throat-origin bundle (format 1.3) updates it, so neither
+    # its geometry nor the user's features on it move. One lift moves the
+    # bundle here and the resampled points below.
     link_offset = (
         _link_offset_mm(design, record)
         if throat_origin_bundle(bundle) and not throat_origin_link(record["payload"])
         else 0.0
     )
-    frame_shift = update_offset_mm(record["payload"], link_offset, bundle)
-    bundle = with_link_offset(bundle, frame_shift)
+    frame_lift = update_lift_mm(record["payload"], link_offset, bundle)
+    bundle = lift_bundle(bundle, frame_lift)
     _validate_enclosure_placement(bundle)
     _validate_mouth_outline(bundle)
     if state.verdict == "corrupt_export":
@@ -4177,9 +4185,8 @@ def update(
     # link's sketches against the topology they were built with instead.
     payload = (_stored_topology_shape(topology) if no_op
                else _resample_payload(source_path, topology, opts, bundle=bundle))
-    if frame_shift and not no_op:
-        for name in ("points", "outer_points", "check_points"):
-            payload[name] = shift_points_y(payload.get(name), frame_shift)
+    if not no_op:
+        payload = lift_resampled(payload, frame_lift)
     rings = _ring_sketches(design, record["instance_id"], record["payload"])
     interfaces = _interface_sketches(
         design, record["instance_id"], record["payload"]

@@ -31,10 +31,13 @@ everything it builds into one timeline group named after the link.
 A link inserted from an earlier bundle (format 1.2 or older) was built with
 `Mesh.VerticalOffset` applied, so its throat sits at `y = vertical_offset`,
 and it has managed `WG_THROAT_PLANE`, `WG_AXIS`, `WG_GEOM_MIDPLANE_Y` and
-solver cut-plane datums. It keeps them and keeps its offset: Update with a
-1.3 bundle lifts the new geometry and the `vertical_offset` and `enc_y0`
-parameters by the link's own `vertical_offset` parameter, so nothing in the
-document moves. Insert the design again to get a throat-origin link.
+solver cut-plane datums. It keeps them, its offset and its throat station (an
+ATH `Slot.Length` puts the throat at z = Slot length): Update with a 1.3 bundle
+lifts the new geometry and every position parameter (`vertical_offset`,
+`enc_x0`, `enc_y0`, `enc_z_front`, which a 1.3 bundle marks with
+`position_axis`) by the link's own `vertical_offset` parameter and stored throat
+z, so nothing in the document moves. A link that never recorded its throat z is
+refused. Insert the design again to get a throat-origin link.
 
 The enclosure starts as a rectangular prism. Its four longitudinal edges and
 both four-edge end perimeters are passed together to one parametric treatment:

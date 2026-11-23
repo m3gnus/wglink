@@ -63,7 +63,7 @@ from wglink_bundle import (  # noqa: E402
 )
 
 
-def _grid(*, n_phi: int = 4, n_length: int = 3, offset: float = 80.0) -> dict:
+def _grid(*, n_phi: int = 4, n_length: int = 3, offset: float = 80.0, z0: float = 0.0) -> dict:
     points = []
     for phi in range(n_phi):
         angle = 2.0 * math.pi * phi / n_phi
@@ -74,7 +74,7 @@ def _grid(*, n_phi: int = 4, n_length: int = 3, offset: float = 80.0) -> dict:
                 [
                     radius * math.cos(angle),
                     offset + radius * math.sin(angle),
-                    station * station * 10.0,
+                    z0 + station * station * 10.0,
                 ]
             )
         points.append(ray)
@@ -90,7 +90,7 @@ def _grid(*, n_phi: int = 4, n_length: int = 3, offset: float = 80.0) -> dict:
         "n_phi": n_phi,
         "outer_points": None,
         "ring_planar": [True] * n_length,
-        "ring_z_mm": [float(station * station * 10.0) for station in range(n_length)],
+        "ring_z_mm": [z0 + float(station * station * 10.0) for station in range(n_length)],
         "units": "mm",
         # Informational and already applied to every point above.
         "vertical_offset_mm": offset,
@@ -1834,8 +1834,24 @@ def test_fusion_matrix_refuses_malformed_transforms(values, message):
         fusion_matrix_to_mm(values)
 
 
+_POSITIONS = {"vertical_offset": "y", "enc_x0": "x", "enc_y0": "y", "enc_z_front": "z"}
+
+
+def _placed_bundle(tmp_path: Path, name: str = "placed.wglink", *, z0: float = 0.0):
+    """A 1.2 bundle placed by an 80 mm offset, its throat at z = ``z0``."""
+
+    manifest = _manifest()
+    for entry in manifest["parameters"]:
+        if entry["name"] == "wg_tiny_enc_z_front":
+            entry["value"] += z0
+    return read_bundle(
+        _write_bundle(tmp_path / name, grid=_grid(z0=z0), manifest=manifest)
+    )
+
+
 def _throat_origin_bundle(tmp_path: Path, name: str = "origin.wglink"):
-    """A format 1.3 bundle: the throat at the origin, no offset applied."""
+    """The same design as a format 1.3 bundle: throat at the origin, no offset,
+    positions marked with ``position_axis`` as the mesher writes them."""
 
     from wglink_bundle import THROAT_ORIGIN_FRAME_FEATURE
 
@@ -1847,6 +1863,9 @@ def _throat_origin_bundle(tmp_path: Path, name: str = "origin.wglink"):
             entry["value"] = 0.0
         if entry["name"] == "wg_tiny_enc_y0":
             entry["value"] = -427.0
+        suffix = entry["name"].removeprefix("wg_tiny_")
+        if suffix in _POSITIONS:
+            entry["position_axis"] = _POSITIONS[suffix]
     return read_bundle(
         _write_bundle(tmp_path / name, grid=_grid(offset=0.0), manifest=manifest)
     )
@@ -1861,7 +1880,7 @@ def test_a_throat_origin_bundle_reads_and_stamps_its_links(tmp_path):
     )
 
     origin = _throat_origin_bundle(tmp_path)
-    placed = read_bundle(_write_bundle(tmp_path / "placed.wglink"))
+    placed = _placed_bundle(tmp_path)
     plan = plan_sections(origin.grid["n_phi"], origin.grid["n_length"])
 
     assert throat_origin_bundle(origin) and not throat_origin_bundle(placed)
@@ -1889,60 +1908,91 @@ def test_a_throat_origin_bundle_must_not_carry_an_offset(tmp_path):
     "link, incoming, expected",
     [
         # A link built at the throat origin stays there.
-        ("origin", "origin", 0.0),
-        ("origin", "placed", -80.0),
-        # A link built at an 80 mm offset keeps it: a 1.3 bundle is lifted to
-        # it, and a placed bundle updates it exactly as before.
-        ("placed", "origin", 80.0),
-        ("placed", "placed", 0.0),
+        ("origin", "origin", (0.0, 0.0, 0.0)),
+        # A link built at an 80 mm offset with its throat at z = 12 (an ATH
+        # Slot.Length) keeps both: a 1.3 bundle is lifted to it, and a placed
+        # bundle updates it exactly as before.
+        ("placed", "origin", (0.0, 80.0, 12.0)),
+        ("placed", "placed", (0.0, 0.0, 0.0)),
     ],
 )
 def test_update_keeps_every_link_where_insert_built_it(tmp_path, link, incoming, expected):
-    from wglink_bundle import THROAT_ORIGIN_LINK_FRAME, update_offset_mm
+    from wglink_bundle import THROAT_ORIGIN_LINK_FRAME, update_lift_mm
 
     bundle = (
         _throat_origin_bundle(tmp_path)
         if incoming == "origin"
-        else read_bundle(_write_bundle(tmp_path / "placed.wglink"))
+        else _placed_bundle(tmp_path, z0=12.0)
     )
-    stored = {"link_frame": THROAT_ORIGIN_LINK_FRAME} if link == "origin" else {}
+    stored = (
+        {"link_frame": THROAT_ORIGIN_LINK_FRAME, "throat_z_mm": "0.0"}
+        if link == "origin"
+        else {"throat_z_mm": "12.0"}
+    )
     link_offset = 0.0 if link == "origin" else 80.0
 
-    assert update_offset_mm(stored, link_offset, bundle) == expected
+    assert update_lift_mm(stored, link_offset, bundle) == expected
 
 
-def test_a_lifted_bundle_is_the_placed_bundle_of_the_same_design(tmp_path):
-    """Lifting a 1.3 bundle by the link's 80 mm reproduces the 1.2 placement.
+def test_update_refuses_what_it_cannot_keep_in_place(tmp_path):
+    """Two links Update cannot place: say so before anything is written."""
 
-    That is what Update needs to leave an offset link where it is: the same
-    grid, the same y parameters, everything else untouched.
+    from wglink_bundle import THROAT_ORIGIN_LINK_FRAME, update_lift_mm
+
+    # A pre-1.3 link that never recorded its throat station.
+    with pytest.raises(WgLinkError, match="Detach the link and Insert the design again"):
+        update_lift_mm({}, 80.0, _throat_origin_bundle(tmp_path))
+    # A throat-origin link fed a placed bundle from an older WG.
+    with pytest.raises(WgLinkError, match="Send the design to CAD again"):
+        update_lift_mm(
+            {"link_frame": THROAT_ORIGIN_LINK_FRAME}, 0.0, _placed_bundle(tmp_path)
+        )
+    # A placed bundle that is already at the throat origin is the same frame.
+    level = read_bundle(
+        _write_bundle(tmp_path / "level.wglink", grid=_grid(offset=0.0), manifest=_manifest())
+    )
+    assert update_lift_mm({"link_frame": THROAT_ORIGIN_LINK_FRAME}, 0.0, level) == (0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("z0", [0.0, 12.0, -7.0])
+def test_a_lifted_bundle_is_the_placed_bundle_of_the_same_design(tmp_path, z0):
+    """Lifting a 1.3 bundle to the link's frame reproduces the 1.2 placement.
+
+    That is what Update needs to leave an old link where it is: y by its
+    80 mm offset and z by its throat station (an ATH Slot.Length puts it at
+    z = 12, or -7): the same grid, ring stations and position parameters,
+    every size untouched, and the resampler's output moved the same way.
     """
 
-    from wglink_bundle import with_link_offset
+    from wglink_bundle import lift_bundle, lift_resampled
 
     origin = _throat_origin_bundle(tmp_path)
-    placed = read_bundle(_write_bundle(tmp_path / "placed.wglink"))
+    placed = _placed_bundle(tmp_path, z0=z0)
     root = origin.root
-    lifted = with_link_offset(origin, 80.0)
+    lift = (0.0, 80.0, z0)
+    lifted = lift_bundle(origin, lift)
 
     np.testing.assert_allclose(lifted.grid["inner_points"], placed.grid["inner_points"])
+    np.testing.assert_allclose(lifted.grid["ring_z_mm"], placed.grid["ring_z_mm"])
     assert lifted.grid["vertical_offset_mm"] == 80.0
-    assert parameters_by_suffix(lifted)["vertical_offset"].value == 80.0
-    assert parameters_by_suffix(lifted)["enc_y0"].value == pytest.approx(-347.0)
     assert {
-        suffix: parameter.value
+        suffix: pytest.approx(parameter.value)
         for suffix, parameter in parameters_by_suffix(lifted).items()
-        if suffix not in {"vertical_offset", "enc_y0"}
     } == {
-        suffix: parameter.value
-        for suffix, parameter in parameters_by_suffix(placed).items()
-        if suffix not in {"vertical_offset", "enc_y0"}
+        suffix: parameter.value for suffix, parameter in parameters_by_suffix(placed).items()
     }
     assert enclosure_plan(lifted).rectangle_mm == pytest.approx(
         enclosure_plan(placed).rectangle_mm
     )
+    resampled = lift_resampled(
+        {"points": [[[1.0, 2.0, 3.0]]], "outer_points": None, "check_points": [],
+         "throat_z_mm": 0.0, "sections": 2},
+        lift,
+    )
+    assert resampled == {"points": [[[1.0, 82.0, 3.0 + z0]]], "outer_points": None,
+                         "check_points": [], "throat_z_mm": z0, "sections": 2}
     # The original is untouched, and the identity Update binds to is the same.
     assert origin.grid["inner_points"][0][0][1] == pytest.approx(0.0)
     assert bundle_identity(lifted) == bundle_identity(origin)
     assert lifted.root == root and root.exists()
-    assert with_link_offset(origin, 0.0) is origin
+    assert lift_bundle(origin, (0.0, 0.0, 0.0)) is origin

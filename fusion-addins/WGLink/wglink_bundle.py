@@ -1680,28 +1680,58 @@ def bundle_link_offset_mm(bundle: Bundle) -> float:
     )
 
 
-def update_offset_mm(
-    stored: Mapping[str, object], link_offset_mm: float, bundle: Bundle
-) -> float:
-    """How far up (+y, mm) Update moves ``bundle`` so the link stays where it is.
+def _bundle_throat_z_mm(bundle: Bundle) -> float:
+    ring_z = bundle.grid.get("ring_z_mm") or [0.0]
+    return _finite_number(ring_z[0], label="ring_z_mm[0]")
 
-    A link Insert built at the throat origin stays there: a placed (pre-1.3)
-    bundle comes down by its offset. A link built in a placed frame
-    (``link_offset_mm``, its ``vertical_offset`` parameter) keeps that offset
-    when a throat-origin bundle updates it, so its geometry and the user's
-    features on it do not move; a placed bundle updates it as it always did.
+
+def update_lift_mm(
+    stored: Mapping[str, object], link_offset_mm: float, bundle: Bundle
+) -> tuple[float, float, float]:
+    """How far (x, y, z in mm) Update moves ``bundle`` so the link stays put.
+
+    A link Insert built at the throat origin stays there. A placed (pre-1.3)
+    bundle is accepted for it only when its frame is already the throat
+    origin (no offset, throat at z = 0); one that is not is refused, because
+    such a bundle does not say which of its parameters are positions.
+
+    A link built in a placed frame keeps it when a throat-origin bundle (format
+    1.3) updates it: the bundle is lifted to where that link's throat is, y by
+    the link's ``vertical_offset`` parameter (``link_offset_mm``) and z by the
+    throat station it stored (an ATH ``Slot.Length`` puts it at z = Slot
+    length), so neither its geometry nor the user's features on it move. A
+    link with no stored station cannot be placed and is refused. A placed
+    bundle updates a placed link as it always did.
     """
 
-    incoming = bundle_link_offset_mm(bundle)
     if throat_origin_link(stored):
-        return -incoming
-    if throat_origin_bundle(bundle):
-        return float(link_offset_mm)
-    return 0.0
+        if throat_origin_bundle(bundle):
+            return (0.0, 0.0, 0.0)
+        if bundle_link_offset_mm(bundle) != 0.0 or _bundle_throat_z_mm(bundle) != 0.0:
+            raise WgLinkError(
+                "This model was saved by an older Waveguide Generator, which placed the "
+                "throat away from the origin, and this link has its throat at the origin. "
+                "Send the design to CAD again from the current Waveguide Generator, then "
+                "run Update."
+            )
+        return (0.0, 0.0, 0.0)
+    if not throat_origin_bundle(bundle):
+        return (0.0, 0.0, 0.0)
+    raw_z = stored.get("throat_z_mm")
+    try:
+        throat_z = _finite_number(float(str(raw_z)), label="stored throat_z_mm")
+    except (TypeError, ValueError):
+        raise WgLinkError(
+            "This link was inserted before Waveguide Generator put the throat at the "
+            "origin, and it does not record where its throat is, so Update cannot keep "
+            "it in place. Detach the link and Insert the design again; your own features "
+            "built on it need repointing."
+        ) from None
+    return (0.0, float(link_offset_mm), throat_z)
 
 
-def shift_points_y(points: object, dy_mm: float) -> object:
-    """``points`` (nested lists of xyz triples, or None) moved by ``dy_mm`` in y."""
+def _lift_points(points: object, lift: Sequence[float]) -> object:
+    """``points`` (nested lists of xyz triples, or None) moved by ``lift``."""
 
     if points is None:
         return None
@@ -1710,43 +1740,56 @@ def shift_points_y(points: object, dy_mm: float) -> object:
         and len(points) == 3
         and all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in points)
     ):
-        return [float(points[0]), float(points[1]) + dy_mm, float(points[2])]
+        return [float(value) + float(delta) for value, delta in zip(points, lift)]
     if isinstance(points, list):
-        return [shift_points_y(item, dy_mm) for item in points]
+        return [_lift_points(item, lift) for item in points]
     raise WgLinkError(f"expected nested xyz points, got {type(points).__name__}")
 
 
-# The interface parameters that state a y position in the link frame; every
-# other managed parameter is a size or a z station.
-_Y_POSITION_SUFFIXES = ("vertical_offset", "enc_y0")
+def lift_resampled(payload: dict[str, Any], lift: Sequence[float]) -> dict[str, Any]:
+    """The resampler's output for ``bundle`` moved by ``lift``, as ``lift_bundle`` moves the bundle."""
+
+    if not any(lift):
+        return payload
+    lifted = dict(payload)
+    for name in ("points", "outer_points", "check_points"):
+        if name in lifted:
+            lifted[name] = _lift_points(lifted[name], lift)
+    if lifted.get("throat_z_mm") is not None:
+        lifted["throat_z_mm"] = float(lifted["throat_z_mm"]) + float(lift[2])
+    return lifted
 
 
-def with_link_offset(bundle: Bundle, dy_mm: float) -> Bundle:
-    """``bundle`` moved up by ``dy_mm``, as Update applies it to a placed link.
+_AXES = {"x": 0, "y": 1, "z": 2}
 
-    The point grid (inner, outer and check points) and the parameters that
-    state a y position move; ``vertical_offset_mm`` records the new placement.
-    The datum catalogue is Insert's input and stays as written. The returned
-    bundle takes over ``bundle``'s extraction root, if it owns one.
+
+def lift_bundle(bundle: Bundle, lift: Sequence[float]) -> Bundle:
+    """``bundle`` moved by ``lift`` (x, y, z in mm), as Update applies it to a placed link.
+
+    The point grid (inner, outer and check points, ring stations) moves, and so
+    does every interface parameter the bundle marks as a position
+    (``position_axis``, format 1.3); ``vertical_offset_mm`` records the new y
+    placement. The datum catalogue is Insert's input and stays as written. The
+    returned bundle takes over ``bundle``'s extraction root, if it owns one.
     """
 
-    if dy_mm == 0.0:
+    if not any(lift):
         return bundle
     grid = deepcopy(bundle.grid)
     for name in ("inner_points", "outer_points", "check_points"):
-        grid[name] = shift_points_y(grid.get(name), dy_mm)
-    grid["vertical_offset_mm"] = bundle_link_offset_mm(bundle) + dy_mm
+        grid[name] = _lift_points(grid.get(name), lift)
+    grid["ring_z_mm"] = [float(value) + float(lift[2]) for value in grid.get("ring_z_mm", [])]
+    grid["vertical_offset_mm"] = bundle_link_offset_mm(bundle) + float(lift[1])
     manifest = deepcopy(bundle.manifest)
-    prefix = f"wg_{parameter_slug(bundle)}_"
     for entry in manifest.get("parameters", []):
-        name = entry.get("name") if isinstance(entry, dict) else None
-        if (
-            isinstance(name, str)
-            and entry.get("role") == "interface"
-            and name.startswith(prefix)
-            and name[len(prefix):] in _Y_POSITION_SUFFIXES
-        ):
-            entry["value"] = _finite_number(entry.get("value"), label=name) + dy_mm
+        axis = entry.get("position_axis") if isinstance(entry, dict) else None
+        if axis is None:
+            continue
+        if axis not in _AXES:
+            raise WgLinkError(f"parameter {entry.get('name')!r} has position_axis {axis!r}")
+        entry["value"] = _finite_number(entry.get("value"), label=str(entry.get("name"))) + float(
+            lift[_AXES[axis]]
+        )
     owns = bool(getattr(bundle, "owns_root", False))
     bundle.owns_root = False
     return replace(bundle, manifest=manifest, grid=grid, owns_root=owns)

@@ -599,8 +599,17 @@ def test_enclosure_refusal_explains_vertical_offset_recovery(core, monkeypatch):
 
     message = str(caught.value)
     assert "enc_y0=12 mm" in message
-    assert "80 mm vertical offset" in message
-    assert "reduce that offset or increase the bottom enclosure margin" in message
+    assert "throat 80 mm above the component origin" in message
+    # Reducing the offset in WG no longer moves a link inserted with it; the
+    # remedies are a fresh Insert or a bigger bottom margin.
+    assert "Insert the design again" in message
+    assert "increase the bottom enclosure margin" in message
+    assert "reduce that offset" not in message
+
+    at_origin = types.SimpleNamespace(grid={"vertical_offset_mm": 0.0})
+    with pytest.raises(core.WgLinkError) as caught:
+        core._validate_enclosure_placement(at_origin)
+    assert "above the component origin" not in str(caught.value)
 
 
 def test_mouth_overshoot_extrude_joins_face_using_parameter_expression(core, monkeypatch):
@@ -1706,31 +1715,37 @@ def test_only_an_unmeasured_update_skips_the_deviation_check(core, monkeypatch, 
     assert (report["deviation"] is None) is (not measure)
 
 
-def _framed_bundle(tmp_path, *, throat_origin: bool):
-    """A real ``Bundle`` (format 1.3 or a 1.2 one placed 80 mm up) for Update."""
+def _framed_bundle(tmp_path, *, throat_origin: bool, throat_z: float = 0.0):
+    """A real ``Bundle`` for Update: format 1.3 (throat at the origin, positions
+    marked), or a 1.2 one placed 80 mm up with its throat at z = ``throat_z``."""
 
     from wglink_bundle import THROAT_ORIGIN_FRAME_FEATURE, Bundle, LinkIdentity
 
     offset = 0.0 if throat_origin else 80.0
+    station = 0.0 if throat_origin else throat_z
     features = ["checksummed-files-v1", "link-local-frame-v1"]
     if throat_origin:
         features.append(THROAT_ORIGIN_FRAME_FEATURE)
     stub = _update_stub_bundle()
+    axes = {"vertical_offset": "y", "enc_z_front": "z"} if throat_origin else {}
     manifest = {
         **stub.manifest,
         "wglink_version": "1.3" if throat_origin else "1.2",
         "required_features": features,
         "parameters": [
             {"name": f"wg_probe_{suffix}", "role": "interface", "unit": "mm", "value": value}
+            | ({"position_axis": axes[suffix]} if suffix in axes else {})
             for suffix, value in (
                 ("throat_dia", 25.4), ("depth", 40.0), ("vertical_offset", offset),
+                ("enc_z_front", 40.0 + station),
             )
         ],
     }
     grid = {
         **stub.grid,
+        "ring_z_mm": [station],
         "vertical_offset_mm": offset,
-        "inner_points": [[[10.0, offset, 0.0]]],
+        "inner_points": [[[10.0, offset, station]]],
         "outer_points": None,
         "check_points": [],
     }
@@ -1741,33 +1756,39 @@ def _framed_bundle(tmp_path, *, throat_origin: bool):
 
 
 @pytest.mark.parametrize(
-    "link_frame, throat_origin, expected",
+    "link_frame, throat_origin, throat_z, expected",
     [
         # An 80 mm link built before format 1.3 stays 80 mm up.
-        (None, True, 80.0),
+        (None, True, 0.0, (80.0, 0.0)),
+        # ... and an ATH Slot.Length link keeps its throat at z = 12 too.
+        (None, True, 12.0, (80.0, 12.0)),
         # A link built at the throat origin stays there.
-        ("throat-origin", True, 0.0),
+        ("throat-origin", True, 0.0, (0.0, 0.0)),
         # A placed bundle updates an offset link exactly as it always did.
-        (None, False, 0.0),
+        (None, False, 12.0, (0.0, 0.0)),
     ],
 )
 def test_update_leaves_an_offset_link_where_insert_built_it(
-    core, monkeypatch, tmp_path, link_frame, throat_origin, expected
+    core, monkeypatch, tmp_path, link_frame, throat_origin, throat_z, expected
 ):
     """Magnus's existing documents: Update must not move a link's geometry.
 
-    Before format 1.3 an 80 mm Mesh.VerticalOffset was baked into the link, and
-    its datums, the user's features and the joints on it all sit there. A
-    throat-origin bundle (offset 0, enc_y0 unlifted) applied as it is would drop
-    the whole link 80 mm; Update lifts the points and y parameters it writes by
-    the link's own offset instead.
+    Before format 1.3 an 80 mm Mesh.VerticalOffset was baked into the link (and
+    an ATH slot's throat station, z = 12, stayed in it), and its datums, the
+    user's features and the joints on it all sit there. A throat-origin bundle
+    applied as it is would drop the link 80 mm and pull it 12 mm back; Update
+    lifts every point and position it writes to the link's frame instead, and
+    never stamps an old link as a throat-origin one.
     """
 
     record, *_ = _managed_link_record(core)
+    record["payload"]["throat_z_mm"] = repr(throat_z)
     if link_frame:
         record["payload"]["link_frame"] = link_frame
-    bundle = _framed_bundle(tmp_path, throat_origin=throat_origin)
-    pushed, rebuilt = [], []
+    bundle = _framed_bundle(tmp_path, throat_origin=throat_origin, throat_z=throat_z)
+    pushed, rebuilt, refreshed = [], [], []
+    dy, dz = expected
+    station = 0.0 if throat_origin else throat_z
 
     def push(_design, pushed_bundle, _prefix):
         pushed.append(pushed_bundle)
@@ -1783,22 +1804,49 @@ def test_update_leaves_an_offset_link_where_insert_built_it(
         "_link_offset_mm": lambda *_a: 0.0 if link_frame else 80.0,
         "_push_parameters": push,
         "_validate_rebuild_topology": rebuild,
+        "_update_payload_attributes": lambda _design, _id, values: refreshed.append(values),
         "_resample_payload": lambda *_a, **_k: {
-            "points": [[[10.0, 0.0 if throat_origin else 80.0, 0.0]]],
+            "points": [[[10.0, 0.0 if throat_origin else 80.0, station]]],
             "outer_points": None,
             "check_points": [[1.0, 2.0, 3.0]],
-            "throat_z_mm": 0.0,
+            "throat_z_mm": station,
             "overshoot_mm": 0.0,
         },
     })
 
     offset = 0.0 if throat_origin else 80.0
     values = {p["name"]: p["value"] for p in pushed[0].manifest["parameters"]}
-    assert values["wg_probe_vertical_offset"] == offset + expected
-    assert pushed[0].grid["inner_points"] == [[[10.0, offset + expected, 0.0]]]
-    assert rebuilt[0]["points"] == [[[10.0, offset + expected, 0.0]]]
-    assert rebuilt[0]["check_points"] == [[1.0, 2.0 + expected, 3.0]]
+    assert values["wg_probe_vertical_offset"] == offset + dy
+    assert values["wg_probe_enc_z_front"] == 40.0 + station + dz
     assert values["wg_probe_depth"] == 40.0
+    assert pushed[0].grid["inner_points"] == [[[10.0, offset + dy, station + dz]]]
+    assert pushed[0].grid["ring_z_mm"] == [station + dz]
+    assert rebuilt[0]["points"] == [[[10.0, offset + dy, station + dz]]]
+    assert rebuilt[0]["check_points"] == [[1.0, 2.0 + dy, 3.0 + dz]]
+    # The link's stored throat station follows it. Update never writes the
+    # link's frame: an old link stays old, a throat-origin one keeps its stamp.
+    final = refreshed[-1]
+    assert float(final["throat_z_mm"]) == station + dz
+    assert "link_frame" not in final
+
+
+def test_update_refuses_an_old_link_with_no_throat_station_before_writing(
+    core, monkeypatch, tmp_path
+):
+    record, *_ = _managed_link_record(core)
+    del record["payload"]["throat_z_mm"]
+    bundle = _framed_bundle(tmp_path, throat_origin=True)
+    writes = []
+
+    with pytest.raises(core.WgLinkError, match="Detach the link and Insert the design again"):
+        _drive_update(core, monkeypatch, tmp_path, record, no_op=False, overrides={
+            "_bundle_for_update": lambda *_a: (tmp_path / "probe.wglink", bundle),
+            "parameter_slug": core.parameter_slug,
+            "_link_offset_mm": lambda *_a: 80.0,
+            "_push_parameters": lambda *_a: writes.append("push"),
+            "_resample_payload": lambda *_a, **_k: writes.append("resample"),
+        })
+    assert writes == []
 
 
 class _DatumComponent:
