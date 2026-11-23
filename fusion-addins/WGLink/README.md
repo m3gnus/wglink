@@ -14,10 +14,27 @@ author is `m3gnus`.
 ## What Waveguide Generator manages
 
 Each Assembly insertion owns one movable wrapper occurrence. The wrapper holds
-the WG parameters, datum planes and axis, stable throat and mouth interface
-sketches, ring sketches, native features, final body, source-role face, and the
+the WG parameters, datum planes, stable throat and mouth interface sketches,
+ring sketches, native features, final body, source-role face, and the
 attributes/entity tokens that identify them. Move and joint the wrapper, not an
 individual managed body.
+
+The throat centre is the wrapper component's origin (bundle format 1.3), and
+the wrapper is inserted at the document origin, so an unmoved horn has its
+throat at the Fusion origin and radiates along +Z. The component's own origin
+is the link frame: XY is the throat plane, Z the horn axis, and YZ and XZ the
+solver's mirror planes. Insert adds only the planes a user mates against, all
+hidden: `WG_BAFFLE_PLANE` and `WG_ENC_BACK_PLANE` on an enclosure, and
+`WG_MOUTH_PLANE` on a freestanding horn with a planar rim. Insert groups
+everything it builds into one timeline group named after the link.
+
+A link inserted from an earlier bundle (format 1.2 or older) was built with
+`Mesh.VerticalOffset` applied, so its throat sits at `y = vertical_offset`,
+and it has managed `WG_THROAT_PLANE`, `WG_AXIS`, `WG_GEOM_MIDPLANE_Y` and
+solver cut-plane datums. It keeps them and keeps its offset: Update with a
+1.3 bundle lifts the new geometry and the `vertical_offset` and `enc_y0`
+parameters by the link's own `vertical_offset` parameter, so nothing in the
+document moves. Insert the design again to get a throat-origin link.
 
 The enclosure starts as a rectangular prism. Its four longitudinal edges and
 both four-edge end perimeters are passed together to one parametric treatment:
@@ -50,12 +67,14 @@ recreated. Informational parameters remain JSON metadata, and unrelated
 The supported reference layer is:
 
 - `WGI_THROAT_SKETCH` and `WGI_MOUTH_SKETCH`;
-- WG datum planes and `WG_AXIS`;
+- WG datum planes (and the component origin planes and Z axis of a
+  throat-origin link, or `WG_AXIS` on a link inserted at an offset);
 - the managed enclosure or waveguide body, with the documented update limits
   below.
 
-Send reads each link's `WG_THROAT_PLANE` and `WG_AXIS` by ownership, not by
-name. Insert stamps every datum with the link that owns it and records its
+Send reads a throat-origin link's throat plane and axis from its component's
+XY plane and Z axis. For a link inserted at an offset it reads the link's
+`WG_THROAT_PLANE` and `WG_AXIS` by ownership, not by name. Insert stamps every datum with the link that owns it and records its
 entity token; Send resolves that token and requires it to name the stamped
 datum. A renamed datum therefore still sends, and two links in one component —
 the root-fallback links of a Part Design document — each send their own
@@ -800,7 +819,8 @@ Fusion offers no transaction covering parameter edits and sketch fit-point
 moves. Waveguide Generator validates identity, build mode, bundle content, resampler output,
 ring counts, points per ring, interface sketches, and rollback availability
 before the first mutation. It also compares the tagged throat face centre with
-`(0, vertical_offset)` and its plane with the stored throat z. If a body Move
+the link's throat, `(0, 0)` for a throat-origin link and `(0, vertical_offset)`
+for one inserted at an offset, and its plane with the stored throat z. If a body Move
 has carried the body away from its own datums, Update reports the measured
 x/y/plane-z offset and refuses. Undo the body Move, or use **Detach** if the
 geometry is now genuinely user-owned. Head-less callers can pass `force=True`

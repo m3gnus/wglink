@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Reads WGLink bundle format 1.3, which puts the throat centre at the link
+  origin instead of applying `Mesh.VerticalOffset`. A new Insert builds the
+  horn with its throat at the wrapper component's origin (the document origin
+  until you move the wrapper), uses the component's own origin planes and Z
+  axis as the throat plane and horn axis, and adds only the planes you mate
+  against: `WG_BAFFLE_PLANE` and `WG_ENC_BACK_PLANE` on an enclosure,
+  `WG_MOUTH_PLANE` on a freestanding horn. They start hidden. The enclosure
+  placement refusal for a vertical offset that lifts the box clear of the
+  origin can no longer happen for such a link. A link inserted from an earlier
+  bundle keeps its offset and its datums: Update lifts the new geometry to it,
+  so nothing in an existing document moves, and Send reads its datums as
+  before. An earlier add-in refuses a 1.3 bundle and says to let WG update it.
 - Automatic coordination is retired: no four-second watch tick, no standby
   promotion, and WG-initiated return requests are never run. The add-in acts
   only when a command runs (its own, or WG's Send to CAD). An old

@@ -53,9 +53,14 @@ if __package__:
         read_bundle,
         refreshed_body_evidence,
         rollback_target,
+        shift_points_y,
         tag_verdict,
         throat_area_mm2,
+        throat_origin_bundle,
+        throat_origin_link,
         transform_points,
+        update_offset_mm,
+        with_link_offset,
     )
 else:
     import wglink_activity
@@ -82,9 +87,14 @@ else:
         read_bundle,
         refreshed_body_evidence,
         rollback_target,
+        shift_points_y,
         tag_verdict,
         throat_area_mm2,
+        throat_origin_bundle,
+        throat_origin_link,
         transform_points,
+        update_offset_mm,
+        with_link_offset,
     )
 
 
@@ -1583,8 +1593,18 @@ def _add_offset_plane(
     plane_input.setByOffset(base_plane, adsk.core.ValueInput.createByString(expression))
     plane = component.constructionPlanes.add(plane_input)
     plane.name = name
+    _hide_datum(plane)
     _stamp_managed(plane, instance_id, "datum", name)
     return plane
+
+
+def _hide_datum(entity: object) -> None:
+    """Datums are references to pick, not geometry to look at: start hidden."""
+
+    try:
+        entity.isLightBulbOn = False
+    except Exception:  # noqa: BLE001 - visibility is presentation, never a refusal
+        pass
 
 
 def _build_datums(
@@ -1593,6 +1613,66 @@ def _build_datums(
     parameters: dict[str, object],
     instance_id: str,
 ) -> tuple[dict[str, object], dict[str, list[str]]]:
+    if throat_origin_bundle(bundle):
+        return _build_origin_frame_datums(component, bundle, parameters, instance_id)
+    return _build_placed_frame_datums(component, bundle, parameters, instance_id)
+
+
+def _build_origin_frame_datums(
+    component: object,
+    bundle: object,
+    parameters: dict[str, object],
+    instance_id: str,
+) -> tuple[dict[str, object], dict[str, list[str]]]:
+    """The datums of a link whose component origin is the throat.
+
+    The component's own origin is the link frame: its XY plane is the throat
+    plane, its Z axis the horn axis, and its YZ and XZ planes the solver's
+    mirror planes, so none of them is duplicated. What remains is what a
+    user mates against: the baffle and back planes of an enclosure, or the
+    mouth plane of a freestanding horn with a planar rim. All start hidden.
+    """
+
+    mode = bundle.manifest["design"]["build_mode"]
+    definitions: list[tuple[str, str]] = []
+    skipped: list[str] = []
+    if mode == "enclosure":
+        front = _parameter_by_suffix(parameters, "enc_z_front").name
+        depth = _parameter_by_suffix(parameters, "enc_depth").name
+        definitions += [
+            ("WG_BAFFLE_PLANE", front),
+            ("WG_ENC_BACK_PLANE", f"{front} - {depth}"),
+        ]
+        skipped.append("WG_MOUTH_PLANE: an enclosure's mouth lies in WG_BAFFLE_PLANE")
+    else:
+        mouth = bundle.manifest.get("datums", {}).get("WG_MOUTH_PLANE")
+        if isinstance(mouth, dict) and mouth.get("exact") is True:
+            definitions.append(
+                ("WG_MOUTH_PLANE", _parameter_by_suffix(parameters, "depth").name)
+            )
+        else:
+            skipped.append("WG_MOUTH_PLANE: manifest rim is not exactly planar")
+    planes = {
+        name: _add_offset_plane(
+            component, component.xYConstructionPlane, expression, name, instance_id
+        )
+        for name, expression in definitions
+    }
+    return planes, {"created": list(planes), "skipped": skipped}
+
+
+def _build_placed_frame_datums(
+    component: object,
+    bundle: object,
+    parameters: dict[str, object],
+    instance_id: str,
+) -> tuple[dict[str, object], dict[str, list[str]]]:
+    """The datums of a link built from a bundle placed by its vertical offset.
+
+    A bundle before format 1.3 has the throat at y = vertical_offset, so the
+    throat plane and axis are managed datums of their own.
+    """
+
     mode = bundle.manifest["design"]["build_mode"]
     depth = _parameter_by_suffix(parameters, "depth").name
     vertical = _parameter_by_suffix(parameters, "vertical_offset").name
@@ -1634,6 +1714,7 @@ def _build_datums(
     )
     axis = component.constructionAxes.add(axis_input)
     axis.name = "WG_AXIS"
+    _hide_datum(axis)
     _stamp_managed(axis, instance_id, "datum", "WG_AXIS")
     created.append("WG_AXIS")
     planes["WG_AXIS"] = axis
@@ -2502,23 +2583,41 @@ def _frame_face(design: object, record: dict[str, Any]) -> object:
     )
 
 
+def _link_offset_mm(design: object, record: dict[str, Any]) -> float:
+    """The y of the link's throat in its component: where Insert built it.
+
+    0 for a link built at the throat origin. A link built from a bundle placed
+    by its vertical offset sits at its ``vertical_offset`` parameter, which
+    drives its managed datums.
+    """
+
+    payload = record.get("payload", {})
+    if throat_origin_link(payload):
+        return 0.0
+    parameter_name = f"{_record_parameter_prefix(payload)}vertical_offset"
+    parameter = design.userParameters.itemByName(parameter_name)
+    if parameter is None:
+        raise WgLinkError(f"managed parameter {parameter_name!r} is missing")
+    return float(parameter.value) * 10.0
+
+
 def _link_frame_report(design: object, record: dict[str, Any]) -> dict[str, object]:
     """Measure in native component coordinates, intentionally ignoring occurrence moves.
 
-    This catches a body moved relative to its own managed datums. A whole
-    component moved together with those datums is a legitimate placement and
+    This catches a body moved relative to its own component frame: the
+    throat origin, or the managed datums of a link built at an offset. A whole
+    component moved together with them is a legitimate placement and
     therefore remains in frame here.
     """
 
     payload = record.get("payload", {})
     prefix = _record_parameter_prefix(payload)
-    parameter_name = f"{prefix}vertical_offset"
+    parameter_name = (
+        None if throat_origin_link(payload) else f"{prefix}vertical_offset"
+    )
     expected_z = float(payload.get("throat_z_mm", 0.0) or 0.0)
     try:
-        parameter = design.userParameters.itemByName(parameter_name)
-        if parameter is None:
-            raise WgLinkError(f"managed parameter {parameter_name!r} is missing")
-        expected_y = float(parameter.value) * 10.0
+        expected_y = _link_offset_mm(design, record)
         face = _frame_face(design, record)
         center = face.centroid
         plane = adsk.core.Plane.cast(face.geometry)
@@ -3411,6 +3510,15 @@ def _create_wrapper(
 
 
 def _validate_enclosure_placement(bundle: object) -> None:
+    """The driven enclosure rectangle is dimensioned from the component origin
+    to its lower-left corner, so that corner must lie below and left of it.
+
+    With the throat at the origin (bundle format 1.3) an enclosure always
+    surrounds it and this cannot refuse. A link built at a vertical offset
+    keeps that offset, and an offset that lifts the box clear of the origin
+    is still refused, as it always was.
+    """
+
     plan = enclosure_plan(bundle)
     if plan is None:
         return
@@ -3421,7 +3529,7 @@ def _validate_enclosure_placement(bundle: object) -> None:
             " The realized enc_y0 already includes the "
             f"{vertical_offset:g} mm vertical offset; reduce that offset or "
             "increase the bottom enclosure margin until enc_y0 is negative."
-            if y0 >= 0.0
+            if y0 >= 0.0 and vertical_offset != 0.0
             else ""
         )
         raise WgLinkError(
@@ -4018,6 +4126,17 @@ def update(
     # never allocates: re-prefixing a live link would orphan every datum,
     # enclosure dimension and user feature that names its parameters.
     parameter_prefix = _record_parameter_prefix(record["payload"])
+    # Keep the link where Insert built it: a link at the throat origin stays
+    # there, and a link built at a vertical offset keeps that offset when a
+    # throat-origin bundle (format 1.3) updates it, so neither its geometry
+    # nor the user's features on it move.
+    link_offset = (
+        _link_offset_mm(design, record)
+        if throat_origin_bundle(bundle) and not throat_origin_link(record["payload"])
+        else 0.0
+    )
+    frame_shift = update_offset_mm(record["payload"], link_offset, bundle)
+    bundle = with_link_offset(bundle, frame_shift)
     _validate_enclosure_placement(bundle)
     _validate_mouth_outline(bundle)
     if state.verdict == "corrupt_export":
@@ -4058,6 +4177,9 @@ def update(
     # link's sketches against the topology they were built with instead.
     payload = (_stored_topology_shape(topology) if no_op
                else _resample_payload(source_path, topology, opts, bundle=bundle))
+    if frame_shift and not no_op:
+        for name in ("points", "outer_points", "check_points"):
+            payload[name] = shift_points_y(payload.get(name), frame_shift)
     rings = _ring_sketches(design, record["instance_id"], record["payload"])
     interfaces = _interface_sketches(
         design, record["instance_id"], record["payload"]

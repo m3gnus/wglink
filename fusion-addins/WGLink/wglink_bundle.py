@@ -9,7 +9,8 @@ from growing a second, subtly different implementation.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from decimal import Decimal
 import errno
 import hashlib
@@ -27,15 +28,32 @@ import zipfile
 
 
 SOURCE_INTERFACE_FEATURE = "source-interface-v1"
+# Mirrors hornlab_mesher.cad.THROAT_ORIGIN_FRAME_FEATURE: every coordinate of
+# the bundle has the throat centre at the origin, and Mesh.VerticalOffset is
+# not applied. Required, so an add-in that placed links by the offset refuses
+# the bundle instead of moving an existing offset link on Update.
+THROAT_ORIGIN_FRAME_FEATURE = "throat-origin-frame-v1"
 # The newest bundle format this reader knows. Minor versions within major 1
-# are additive and always read: 1.2 (Waveguide Generator from November 2026)
-# writes no waveguide.step, because the body is lofted from point-grid.json,
-# which every 1.x bundle carries; 1.0 and 1.1 bundles still hold a STEP and
-# read unchanged. Mirrors hornlab_mesher.cad.WGLINK_BUNDLE_VERSION.
-BUNDLE_VERSION = "1.2"
+# are read: 1.2 (Waveguide Generator from November 2026) writes no
+# waveguide.step, because the body is lofted from point-grid.json, which every
+# 1.x bundle carries; 1.0 and 1.1 bundles still hold a STEP and read
+# unchanged. 1.3 puts the throat centre at the link origin
+# (THROAT_ORIGIN_FRAME_FEATURE); earlier bundles are placed by their
+# vertical_offset_mm. Mirrors hornlab_mesher.cad.WGLINK_BUNDLE_VERSION.
+BUNDLE_VERSION = "1.3"
 SUPPORTED_FEATURES = frozenset(
-    {"checksummed-files-v1", "link-local-frame-v1", SOURCE_INTERFACE_FEATURE}
+    {
+        "checksummed-files-v1",
+        "link-local-frame-v1",
+        THROAT_ORIGIN_FRAME_FEATURE,
+        SOURCE_INTERFACE_FEATURE,
+    }
 )
+# The payload value Insert stamps on a link it built from a throat-origin
+# bundle: its component origin is the throat and its own origin planes and Z
+# axis are the link's throat plane and axis. A link without it was built in a
+# bundle's placed frame and keeps its managed datums and its offset.
+THROAT_ORIGIN_LINK_FRAME = "throat-origin"
 # Mirrors hornlab_mesher.cad._SOURCE_INTERFACE_KEYS / _SOURCE_PATCH_POLICIES. The
 # writer and this reader are the two halves of one contract, so they move together.
 SOURCE_INTERFACE_KEYS = frozenset(
@@ -755,8 +773,18 @@ def _validate_grid(grid: Mapping[str, Any], manifest: Mapping[str, Any]) -> None
     if grid.get("closed") is not True:
         raise WgLinkError(f"point-grid closed must be true, got {grid.get('closed')!r}")
     # Do not apply vertical_offset_mm here or in Task B.  It is informational
-    # and already present in every coordinate; doing it twice caused a measured
-    # 80 mm Tritonia misassembly before mesher commit 0dfb9c9.
+    # and already present in every coordinate (0 in a throat-origin bundle);
+    # doing it twice caused a measured 80 mm Tritonia misassembly before
+    # mesher commit 0dfb9c9.
+    if THROAT_ORIGIN_FRAME_FEATURE in manifest.get("required_features", []):
+        offset = _finite_number(
+            grid.get("vertical_offset_mm", 0.0), label="point-grid vertical_offset_mm"
+        )
+        if offset != 0.0:
+            raise WgLinkError(
+                f"point-grid vertical_offset_mm is {offset!r} in a bundle whose "
+                "frame has the throat at the origin; it must be 0"
+            )
     manifest_mode = manifest["design"]["build_mode"]
     grid_mode = grid.get("build_mode")
     if grid_mode != manifest_mode:
@@ -1623,7 +1651,105 @@ def attribute_payload(
     }
     if thicken_sign is not None:
         payload["thicken_sign"] = str(thicken_sign)
+    if throat_origin_bundle(bundle):
+        payload["link_frame"] = THROAT_ORIGIN_LINK_FRAME
     return payload
+
+
+def throat_origin_bundle(bundle: Bundle) -> bool:
+    """Whether every coordinate in ``bundle`` has the throat at the origin."""
+
+    return THROAT_ORIGIN_FRAME_FEATURE in bundle.manifest.get("required_features", [])
+
+
+def throat_origin_link(stored: Mapping[str, object]) -> bool:
+    """Whether a link's stored payload says Insert built it at the throat origin."""
+
+    return stored.get("link_frame") == THROAT_ORIGIN_LINK_FRAME
+
+
+def bundle_link_offset_mm(bundle: Bundle) -> float:
+    """The y of the horn axis in ``bundle``'s coordinates.
+
+    A bundle before format 1.3 is placed by ``Mesh.VerticalOffset`` and says so
+    in ``vertical_offset_mm``; a throat-origin bundle says 0 (``_validate_grid``).
+    """
+
+    return _finite_number(
+        bundle.grid.get("vertical_offset_mm", 0.0), label="point-grid vertical_offset_mm"
+    )
+
+
+def update_offset_mm(
+    stored: Mapping[str, object], link_offset_mm: float, bundle: Bundle
+) -> float:
+    """How far up (+y, mm) Update moves ``bundle`` so the link stays where it is.
+
+    A link Insert built at the throat origin stays there: a placed (pre-1.3)
+    bundle comes down by its offset. A link built in a placed frame
+    (``link_offset_mm``, its ``vertical_offset`` parameter) keeps that offset
+    when a throat-origin bundle updates it, so its geometry and the user's
+    features on it do not move; a placed bundle updates it as it always did.
+    """
+
+    incoming = bundle_link_offset_mm(bundle)
+    if throat_origin_link(stored):
+        return -incoming
+    if throat_origin_bundle(bundle):
+        return float(link_offset_mm)
+    return 0.0
+
+
+def shift_points_y(points: object, dy_mm: float) -> object:
+    """``points`` (nested lists of xyz triples, or None) moved by ``dy_mm`` in y."""
+
+    if points is None:
+        return None
+    if (
+        isinstance(points, list)
+        and len(points) == 3
+        and all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in points)
+    ):
+        return [float(points[0]), float(points[1]) + dy_mm, float(points[2])]
+    if isinstance(points, list):
+        return [shift_points_y(item, dy_mm) for item in points]
+    raise WgLinkError(f"expected nested xyz points, got {type(points).__name__}")
+
+
+# The interface parameters that state a y position in the link frame; every
+# other managed parameter is a size or a z station.
+_Y_POSITION_SUFFIXES = ("vertical_offset", "enc_y0")
+
+
+def with_link_offset(bundle: Bundle, dy_mm: float) -> Bundle:
+    """``bundle`` moved up by ``dy_mm``, as Update applies it to a placed link.
+
+    The point grid (inner, outer and check points) and the parameters that
+    state a y position move; ``vertical_offset_mm`` records the new placement.
+    The datum catalogue is Insert's input and stays as written. The returned
+    bundle takes over ``bundle``'s extraction root, if it owns one.
+    """
+
+    if dy_mm == 0.0:
+        return bundle
+    grid = deepcopy(bundle.grid)
+    for name in ("inner_points", "outer_points", "check_points"):
+        grid[name] = shift_points_y(grid.get(name), dy_mm)
+    grid["vertical_offset_mm"] = bundle_link_offset_mm(bundle) + dy_mm
+    manifest = deepcopy(bundle.manifest)
+    prefix = f"wg_{parameter_slug(bundle)}_"
+    for entry in manifest.get("parameters", []):
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if (
+            isinstance(name, str)
+            and entry.get("role") == "interface"
+            and name.startswith(prefix)
+            and name[len(prefix):] in _Y_POSITION_SUFFIXES
+        ):
+            entry["value"] = _finite_number(entry.get("value"), label=name) + dy_mm
+    owns = bool(getattr(bundle, "owns_root", False))
+    bundle.owns_root = False
+    return replace(bundle, manifest=manifest, grid=grid, owns_root=owns)
 
 
 def rollback_target(

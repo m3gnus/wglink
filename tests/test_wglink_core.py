@@ -1706,6 +1706,220 @@ def test_only_an_unmeasured_update_skips_the_deviation_check(core, monkeypatch, 
     assert (report["deviation"] is None) is (not measure)
 
 
+def _framed_bundle(tmp_path, *, throat_origin: bool):
+    """A real ``Bundle`` (format 1.3 or a 1.2 one placed 80 mm up) for Update."""
+
+    from wglink_bundle import THROAT_ORIGIN_FRAME_FEATURE, Bundle, LinkIdentity
+
+    offset = 0.0 if throat_origin else 80.0
+    features = ["checksummed-files-v1", "link-local-frame-v1"]
+    if throat_origin:
+        features.append(THROAT_ORIGIN_FRAME_FEATURE)
+    stub = _update_stub_bundle()
+    manifest = {
+        **stub.manifest,
+        "wglink_version": "1.3" if throat_origin else "1.2",
+        "required_features": features,
+        "parameters": [
+            {"name": f"wg_probe_{suffix}", "role": "interface", "unit": "mm", "value": value}
+            for suffix, value in (
+                ("throat_dia", 25.4), ("depth", 40.0), ("vertical_offset", offset),
+            )
+        ],
+    }
+    grid = {
+        **stub.grid,
+        "vertical_offset_mm": offset,
+        "inner_points": [[[10.0, offset, 0.0]]],
+        "outer_points": None,
+        "check_points": [],
+    }
+    return Bundle(
+        manifest=manifest, grid=grid, root=tmp_path, source=tmp_path,
+        identity=LinkIdentity("wgd_probe", "wgl_probe", "wge_probe", 7),
+    )
+
+
+@pytest.mark.parametrize(
+    "link_frame, throat_origin, expected",
+    [
+        # An 80 mm link built before format 1.3 stays 80 mm up.
+        (None, True, 80.0),
+        # A link built at the throat origin stays there.
+        ("throat-origin", True, 0.0),
+        # A placed bundle updates an offset link exactly as it always did.
+        (None, False, 0.0),
+    ],
+)
+def test_update_leaves_an_offset_link_where_insert_built_it(
+    core, monkeypatch, tmp_path, link_frame, throat_origin, expected
+):
+    """Magnus's existing documents: Update must not move a link's geometry.
+
+    Before format 1.3 an 80 mm Mesh.VerticalOffset was baked into the link, and
+    its datums, the user's features and the joints on it all sit there. A
+    throat-origin bundle (offset 0, enc_y0 unlifted) applied as it is would drop
+    the whole link 80 mm; Update lifts the points and y parameters it writes by
+    the link's own offset instead.
+    """
+
+    record, *_ = _managed_link_record(core)
+    if link_frame:
+        record["payload"]["link_frame"] = link_frame
+    bundle = _framed_bundle(tmp_path, throat_origin=throat_origin)
+    pushed, rebuilt = [], []
+
+    def push(_design, pushed_bundle, _prefix):
+        pushed.append(pushed_bundle)
+        return {"created": [], "updated": []}
+
+    def rebuild(_rings, _interfaces, payload, _stored):
+        rebuilt.append(payload)
+        return (0, 0)
+
+    _drive_update(core, monkeypatch, tmp_path, record, no_op=False, overrides={
+        "_bundle_for_update": lambda *_a: (tmp_path / "probe.wglink", bundle),
+        "parameter_slug": core.parameter_slug,
+        "_link_offset_mm": lambda *_a: 0.0 if link_frame else 80.0,
+        "_push_parameters": push,
+        "_validate_rebuild_topology": rebuild,
+        "_resample_payload": lambda *_a, **_k: {
+            "points": [[[10.0, 0.0 if throat_origin else 80.0, 0.0]]],
+            "outer_points": None,
+            "check_points": [[1.0, 2.0, 3.0]],
+            "throat_z_mm": 0.0,
+            "overshoot_mm": 0.0,
+        },
+    })
+
+    offset = 0.0 if throat_origin else 80.0
+    values = {p["name"]: p["value"] for p in pushed[0].manifest["parameters"]}
+    assert values["wg_probe_vertical_offset"] == offset + expected
+    assert pushed[0].grid["inner_points"] == [[[10.0, offset + expected, 0.0]]]
+    assert rebuilt[0]["points"] == [[[10.0, offset + expected, 0.0]]]
+    assert rebuilt[0]["check_points"] == [[1.0, 2.0 + expected, 3.0]]
+    assert values["wg_probe_depth"] == 40.0
+
+
+class _DatumComponent:
+    """The parts of a Fusion component ``_build_datums`` writes to."""
+
+    def __init__(self):
+        self.xYConstructionPlane = _Entity("ConstructionPlane", "XY")
+        self.xZConstructionPlane = _Entity("ConstructionPlane", "XZ")
+        self.yZConstructionPlane = _Entity("ConstructionPlane", "YZ")
+        self.planes = []
+        self.axes = []
+        component = self
+
+        class _Planes:
+            def createInput(self):
+                plan = types.SimpleNamespace()
+                plan.setByOffset = lambda base, value: plan.__dict__.update(
+                    base=base, expression=value
+                )
+                return plan
+
+            def add(self, plan):
+                plane = _Entity("ConstructionPlane", "plane")
+                plane.base, plane.expression = plan.base, plan.expression
+                plane.isLightBulbOn = True
+                component.planes.append(plane)
+                return plane
+
+        class _Axes:
+            def createInput(self):
+                plan = types.SimpleNamespace()
+                plan.setByTwoPlanes = lambda a, b: plan.__dict__.update(planes=(a, b))
+                return plan
+
+            def add(self, plan):
+                axis = _Entity("ConstructionAxis", "axis")
+                axis.planes = plan.planes
+                axis.isLightBulbOn = True
+                component.axes.append(axis)
+                return axis
+
+        self.constructionPlanes = _Planes()
+        self.constructionAxes = _Axes()
+
+
+@pytest.mark.parametrize("mode", ["enclosure", "freestanding"])
+def test_a_throat_origin_insert_builds_only_the_datums_users_mate_against(
+    core, tmp_path, mode
+):
+    """The component origin is the throat frame; nothing duplicates it.
+
+    A placed (pre-1.3) bundle needed seven planes and an axis: four copies of
+    the origin planes, a mouth plane on top of the baffle plane, and an offset
+    midplane only to find the throat again. All started visible.
+    """
+
+    core.adsk.core.ValueInput = types.SimpleNamespace(createByString=lambda text: text)
+    component = _DatumComponent()
+    bundle = _framed_bundle(tmp_path, throat_origin=True)
+    bundle.manifest["design"]["build_mode"] = mode
+    bundle.manifest["datums"] = {"WG_MOUTH_PLANE": {"exact": True}}
+    parameters = {
+        suffix: types.SimpleNamespace(name=f"wg_probe_{suffix}")
+        for suffix in ("depth", "vertical_offset", "enc_z_front", "enc_depth")
+    }
+
+    planes, report = core._build_datums(component, bundle, parameters, "probe")
+
+    expected = (
+        {"WG_BAFFLE_PLANE": "wg_probe_enc_z_front",
+         "WG_ENC_BACK_PLANE": "wg_probe_enc_z_front - wg_probe_enc_depth"}
+        if mode == "enclosure"
+        else {"WG_MOUTH_PLANE": "wg_probe_depth"}
+    )
+    assert {name: plane.expression for name, plane in planes.items()} == expected
+    assert report["created"] == list(expected)
+    assert component.axes == []
+    for plane in component.planes:
+        assert plane.base is component.xYConstructionPlane
+        assert plane.isLightBulbOn is False
+        assert core._attribute_value(plane, "instance_id") == "probe"
+
+    placed = _DatumComponent()
+    legacy = _framed_bundle(tmp_path, throat_origin=False)
+    legacy.manifest["design"]["build_mode"] = mode
+    legacy.manifest["datums"] = {"WG_MOUTH_PLANE": {"exact": True}}
+    old_planes, _old = core._build_datums(placed, legacy, parameters, "probe")
+    assert "WG_THROAT_PLANE" in old_planes and "WG_AXIS" in old_planes
+    assert all(not entity.isLightBulbOn for entity in placed.planes + placed.axes)
+
+
+def test_link_frame_report_expects_the_origin_for_a_throat_origin_link(core):
+    """A throat-origin link is in frame with its throat at (0, 0); it needs no
+    vertical_offset parameter. A link built at an offset is measured against it."""
+
+    face = types.SimpleNamespace(
+        centroid=types.SimpleNamespace(x=0.0, y=0.0, z=0.0),
+        geometry=types.SimpleNamespace(origin=types.SimpleNamespace(z=0.0)),
+    )
+    core.adsk.core.Plane = types.SimpleNamespace(cast=lambda value: value)
+    core._frame_face = lambda _design, _record: face
+    parameters = {"wg_probe_vertical_offset": types.SimpleNamespace(value=8.0)}
+    design = types.SimpleNamespace(
+        userParameters=types.SimpleNamespace(itemByName=parameters.get)
+    )
+    record = {"instance_id": "probe", "payload": {
+        "parameter_prefix": "wg_probe_", "throat_z_mm": "0.0", "link_frame": "throat-origin",
+    }}
+
+    origin = core._link_frame_report(design, record)
+    assert origin["verdict"] == "in_frame"
+    assert origin["expected_center_mm"] == [0.0, 0.0]
+    assert origin["vertical_offset_parameter"] is None
+
+    del record["payload"]["link_frame"]
+    placed = core._link_frame_report(design, record)
+    assert placed["verdict"] == "moved"
+    assert placed["expected_center_mm"] == [0.0, 80.0]
+    assert placed["vertical_offset_parameter"] == "wg_probe_vertical_offset"
+
+
 @pytest.mark.parametrize("no_op", [False, True])
 def test_update_hides_a_visible_helper_left_by_an_older_insertion(
     core, monkeypatch, tmp_path: Path, no_op
@@ -3020,6 +3234,51 @@ def test_a_renamed_datum_still_resolves_by_ownership(core, monkeypatch):
     assert contracts["wg-b"]["throat_plane_link"]["origin_mm"] == [0.0, 30.0, 0.0]
     assert contracts["wg-b"]["axis_link"]["origin_mm"] == [0.0, 30.0, 0.0]
     assert contracts["wg-a"]["axis_link"]["origin_mm"] == [0.0, 0.0, 0.0]
+
+
+def test_a_throat_origin_link_sends_its_component_origin_as_its_throat_frame(
+    core, monkeypatch
+):
+    """A link Insert built at the throat origin has no throat datums of its own.
+
+    Its component's XY plane and Z axis are its throat plane and axis, so Send
+    reads them; the managed datums of a link built at an offset are still
+    read for that link. A stale datum stamped for the origin-frame link (here
+    at y = 50 mm) proves the payload's frame, not a datum, decides.
+    """
+
+    from wglink_bundle import THROAT_ORIGIN_LINK_FRAME
+
+    send = _send_against(core, monkeypatch)
+    design, parts, _entities = _root_links_document(
+        core, {"wg-new": (0.0, 5.0, 0.0), "wg-old": (0.0, 8.0, 0.0)}
+    )
+    root = design.rootComponent
+    root.xYConstructionPlane = _Datum(
+        "ConstructionPlane", "XY", "tok-xy", root, origin_cm=(0.0, 0.0, 0.0)
+    )
+    root.zConstructionAxis = _Datum(
+        "ConstructionAxis", "Z", "tok-z", root, origin_cm=(0.0, 0.0, 0.0)
+    )
+    body = parts["wg-new"]["body"]
+    core._set_attribute(body, "link_frame", THROAT_ORIGIN_LINK_FRAME)
+    name = core._wrapper_attribute_name("wg-new")
+    payload = json.loads(core._attribute_value(root, name))
+    payload["link_frame"] = THROAT_ORIGIN_LINK_FRAME
+    core._set_attribute(root, name, core._json(payload))
+
+    contracts = _contracts(send, design)
+
+    assert contracts["wg-new"]["throat_plane_link"] == {
+        "origin_mm": [0.0, 0.0, 0.0],
+        "normal": [0.0, 0.0, 1.0],
+    }
+    assert contracts["wg-new"]["axis_link"] == {
+        "origin_mm": [0.0, 0.0, 0.0],
+        "direction": [0.0, 0.0, 1.0],
+    }
+    assert contracts["wg-old"]["axis_link"]["origin_mm"] == [0.0, 80.0, 0.0]
+    assert contracts["wg-old"]["throat_plane_link"]["origin_mm"] == [0.0, 80.0, 0.0]
 
 
 def test_a_legacy_component_with_two_links_is_refused_not_guessed(core, monkeypatch):

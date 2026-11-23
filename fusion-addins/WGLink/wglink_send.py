@@ -2233,11 +2233,34 @@ def _chirality(matrix: list[list[float]], instance_id: str) -> str:
     return "original"
 
 
+def _throat_frame(
+    design: object, record: dict[str, Any], component: object | None
+) -> tuple[object | None, object | None]:
+    """The link's throat plane and horn axis, in its component's coordinates.
+
+    A link Insert built at the throat origin (bundle format 1.3) has no
+    datums of its own for them: its component's XY plane and Z axis are the
+    throat plane and axis. Any other link reads the managed WG_THROAT_PLANE
+    and WG_AXIS Insert built for it (``_contract_datum``).
+    """
+
+    if wglink_core.throat_origin_link(record.get("payload", {})):
+        if component is None:
+            return None, None
+        return (
+            getattr(component, "xYConstructionPlane", None),
+            getattr(component, "zConstructionAxis", None),
+        )
+    return (
+        _contract_datum(design, record, component, "WG_THROAT_PLANE"),
+        _contract_datum(design, record, component, "WG_AXIS"),
+    )
+
+
 def _source_contract(design: object, record: dict[str, Any]) -> dict[str, Any] | None:
     payload = record.get("payload", {})
     component = record.get("wrapper_component") or getattr(record.get("body"), "parentComponent", None)
-    plane = _contract_datum(design, record, component, "WG_THROAT_PLANE")
-    axis = _contract_datum(design, record, component, "WG_AXIS")
+    plane, axis = _throat_frame(design, record, component)
     prefix = _nullable(payload.get("parameter_prefix"))
     role = _nullable(payload.get("source_role"))
     throat_z = _float_echo(payload, "throat_z_mm")

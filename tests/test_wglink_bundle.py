@@ -37,6 +37,7 @@ from wglink_bundle import (  # noqa: E402
     Limits,
     WgLinkError,
     attribute_payload,
+    bundle_identity,
     enclosure_plan,
     effective_parameters,
     expressions_equivalent,
@@ -62,7 +63,7 @@ from wglink_bundle import (  # noqa: E402
 )
 
 
-def _grid(*, n_phi: int = 4, n_length: int = 3) -> dict:
+def _grid(*, n_phi: int = 4, n_length: int = 3, offset: float = 80.0) -> dict:
     points = []
     for phi in range(n_phi):
         angle = 2.0 * math.pi * phi / n_phi
@@ -72,7 +73,7 @@ def _grid(*, n_phi: int = 4, n_length: int = 3) -> dict:
             ray.append(
                 [
                     radius * math.cos(angle),
-                    80.0 + radius * math.sin(angle),
+                    offset + radius * math.sin(angle),
                     station * station * 10.0,
                 ]
             )
@@ -92,7 +93,7 @@ def _grid(*, n_phi: int = 4, n_length: int = 3) -> dict:
         "ring_z_mm": [float(station * station * 10.0) for station in range(n_length)],
         "units": "mm",
         # Informational and already applied to every point above.
-        "vertical_offset_mm": 80.0,
+        "vertical_offset_mm": offset,
         "wall_thickness_mm": 0.0,
     }
 
@@ -287,7 +288,7 @@ def test_reads_a_format_1_2_bundle_that_carries_no_step(tmp_path):
     path.mkdir()
     (path / "point-grid.json").write_bytes(files["point-grid.json"])
     manifest = _manifest()
-    manifest["wglink_version"] = BUNDLE_VERSION
+    manifest["wglink_version"] = "1.2"
     manifest["body"] = {"file": "point-grid.json", "kind": "point-grid-loft", "semantic_face_names": False}
     manifest["files"] = {
         name: {"sha256": _digest(data), "size_bytes": len(data)} for name, data in files.items()
@@ -296,7 +297,7 @@ def test_reads_a_format_1_2_bundle_that_carries_no_step(tmp_path):
 
     bundle = read_bundle(path)
 
-    assert BUNDLE_VERSION == "1.2"
+    assert BUNDLE_VERSION == "1.3"
     assert bundle.manifest["wglink_version"] == "1.2"
     assert bundle.grid["n_phi"] == 4
     assert not (path / "waveguide.step").exists()
@@ -1831,3 +1832,117 @@ def test_fusion_matrix_identity_round_trips_unchanged():
 def test_fusion_matrix_refuses_malformed_transforms(values, message):
     with pytest.raises(WgLinkError, match=message):
         fusion_matrix_to_mm(values)
+
+
+def _throat_origin_bundle(tmp_path: Path, name: str = "origin.wglink"):
+    """A format 1.3 bundle: the throat at the origin, no offset applied."""
+
+    from wglink_bundle import THROAT_ORIGIN_FRAME_FEATURE
+
+    manifest = _manifest()
+    manifest["wglink_version"] = "1.3"
+    manifest["required_features"].append(THROAT_ORIGIN_FRAME_FEATURE)
+    for entry in manifest["parameters"]:
+        if entry["name"] == "wg_tiny_vertical_offset":
+            entry["value"] = 0.0
+        if entry["name"] == "wg_tiny_enc_y0":
+            entry["value"] = -427.0
+    return read_bundle(
+        _write_bundle(tmp_path / name, grid=_grid(offset=0.0), manifest=manifest)
+    )
+
+
+def test_a_throat_origin_bundle_reads_and_stamps_its_links(tmp_path):
+    from wglink_bundle import (
+        THROAT_ORIGIN_LINK_FRAME,
+        bundle_link_offset_mm,
+        throat_origin_bundle,
+        throat_origin_link,
+    )
+
+    origin = _throat_origin_bundle(tmp_path)
+    placed = read_bundle(_write_bundle(tmp_path / "placed.wglink"))
+    plan = plan_sections(origin.grid["n_phi"], origin.grid["n_length"])
+
+    assert throat_origin_bundle(origin) and not throat_origin_bundle(placed)
+    assert bundle_link_offset_mm(origin) == 0.0
+    assert bundle_link_offset_mm(placed) == 80.0
+    stamped = attribute_payload(origin, instance_id="new", plan=plan)
+    legacy = attribute_payload(placed, instance_id="old", plan=plan)
+    assert stamped["link_frame"] == THROAT_ORIGIN_LINK_FRAME
+    assert "link_frame" not in legacy
+    assert throat_origin_link(stamped) and not throat_origin_link(legacy)
+
+
+def test_a_throat_origin_bundle_must_not_carry_an_offset(tmp_path):
+    from wglink_bundle import THROAT_ORIGIN_FRAME_FEATURE
+
+    manifest = _manifest()
+    manifest["required_features"].append(THROAT_ORIGIN_FRAME_FEATURE)
+    path = _write_bundle(tmp_path / "contradiction.wglink", manifest=manifest)
+
+    with pytest.raises(WgLinkError, match="vertical_offset_mm is 80.0 in a bundle whose frame"):
+        read_bundle(path)
+
+
+@pytest.mark.parametrize(
+    "link, incoming, expected",
+    [
+        # A link built at the throat origin stays there.
+        ("origin", "origin", 0.0),
+        ("origin", "placed", -80.0),
+        # A link built at an 80 mm offset keeps it: a 1.3 bundle is lifted to
+        # it, and a placed bundle updates it exactly as before.
+        ("placed", "origin", 80.0),
+        ("placed", "placed", 0.0),
+    ],
+)
+def test_update_keeps_every_link_where_insert_built_it(tmp_path, link, incoming, expected):
+    from wglink_bundle import THROAT_ORIGIN_LINK_FRAME, update_offset_mm
+
+    bundle = (
+        _throat_origin_bundle(tmp_path)
+        if incoming == "origin"
+        else read_bundle(_write_bundle(tmp_path / "placed.wglink"))
+    )
+    stored = {"link_frame": THROAT_ORIGIN_LINK_FRAME} if link == "origin" else {}
+    link_offset = 0.0 if link == "origin" else 80.0
+
+    assert update_offset_mm(stored, link_offset, bundle) == expected
+
+
+def test_a_lifted_bundle_is_the_placed_bundle_of_the_same_design(tmp_path):
+    """Lifting a 1.3 bundle by the link's 80 mm reproduces the 1.2 placement.
+
+    That is what Update needs to leave an offset link where it is: the same
+    grid, the same y parameters, everything else untouched.
+    """
+
+    from wglink_bundle import with_link_offset
+
+    origin = _throat_origin_bundle(tmp_path)
+    placed = read_bundle(_write_bundle(tmp_path / "placed.wglink"))
+    root = origin.root
+    lifted = with_link_offset(origin, 80.0)
+
+    np.testing.assert_allclose(lifted.grid["inner_points"], placed.grid["inner_points"])
+    assert lifted.grid["vertical_offset_mm"] == 80.0
+    assert parameters_by_suffix(lifted)["vertical_offset"].value == 80.0
+    assert parameters_by_suffix(lifted)["enc_y0"].value == pytest.approx(-347.0)
+    assert {
+        suffix: parameter.value
+        for suffix, parameter in parameters_by_suffix(lifted).items()
+        if suffix not in {"vertical_offset", "enc_y0"}
+    } == {
+        suffix: parameter.value
+        for suffix, parameter in parameters_by_suffix(placed).items()
+        if suffix not in {"vertical_offset", "enc_y0"}
+    }
+    assert enclosure_plan(lifted).rectangle_mm == pytest.approx(
+        enclosure_plan(placed).rectangle_mm
+    )
+    # The original is untouched, and the identity Update binds to is the same.
+    assert origin.grid["inner_points"][0][0][1] == pytest.approx(0.0)
+    assert bundle_identity(lifted) == bundle_identity(origin)
+    assert lifted.root == root and root.exists()
+    assert with_link_offset(origin, 0.0) is origin

@@ -155,7 +155,10 @@ anything again. Technical detail is under the folded **Diagnostics**.
    holds several placements of the same design, choose the placement in WG
    first; the add-in never guesses which copy you mean.
 2. Move and joint the **wrapper component** the add-in created, not the bodies
-   inside it. WG's parameters appear as `wg_<name>_*` user parameters.
+   inside it. Its origin is the throat centre and +Z is the horn axis, so an
+   unmoved horn has its throat at the document origin. WG's parameters appear
+   as `wg_<name>_*` user parameters; the baffle, back and mouth planes start
+   hidden in the component's Construction folder.
 3. Build your own features from the inserted sketches, planes and axes where
    you can. Check them after each **Update**.
 4. **Solve in WG** sends the finished model back and solves it.
