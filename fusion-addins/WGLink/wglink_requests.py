@@ -723,21 +723,20 @@ def load(ipc: Path, *, now: float | None = None) -> dict[str, Any] | None:
     return entries[0] if entries else None
 
 
-def can_show(ipc: Path) -> bool:
+def _advertises_exactly(ipc: Path, name: str, version: int) -> bool:
+    """Whether WG's capability file (schema checked by ``wglink_inbox``) names ``name`` at ``version``."""
     capabilities = wglink_inbox._read_json(Path(ipc) / wglink_inbox.CAPABILITIES_FILENAME)
-    if not isinstance(capabilities, dict):
-        return False
-    return (type(capabilities.get(wglink_protocol.SHOW_REQUEST_CAPABILITY)) is int
-            and capabilities[wglink_protocol.SHOW_REQUEST_CAPABILITY] == 1)
+    return wglink_inbox._advertised(capabilities, name) and capabilities[name] == version
+
+
+def can_show(ipc: Path) -> bool:
+    return _advertises_exactly(ipc, wglink_protocol.SHOW_REQUEST_CAPABILITY, 1)
 
 
 def can_change_settings(ipc: Path) -> bool:
     """Whether WG reads the solve settings a Solve request carries."""
-    capabilities = wglink_inbox._read_json(Path(ipc) / wglink_inbox.CAPABILITIES_FILENAME)
-    if not isinstance(capabilities, dict):
-        return False
-    found = capabilities.get(wglink_protocol.SOLVE_SETTINGS_CAPABILITY)
-    return type(found) is int and found == wglink_protocol.SOLVE_SETTINGS_VERSION
+    return _advertises_exactly(ipc, wglink_protocol.SOLVE_SETTINGS_CAPABILITY,
+                               wglink_protocol.SOLVE_SETTINGS_VERSION)
 
 
 def settings_reports(entries: Sequence[Mapping[str, Any]], document_id: object):

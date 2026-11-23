@@ -77,6 +77,19 @@ def test_restart_imports_old_record_once_after_durable_history(tmp_path, monkeyp
     assert len(requests.load_history(tmp_path)) == 1
 
 
+def test_solve_settings_capability_needs_capability_schema_one(tmp_path):
+    path = tmp_path / "wg-capabilities.json"
+    version = protocol.SOLVE_SETTINGS_VERSION
+    path.write_text(json.dumps({"schemaVersion": 1, protocol.SOLVE_SETTINGS_CAPABILITY: version}))
+    assert requests.can_change_settings(tmp_path)
+    for payload in ({protocol.SOLVE_SETTINGS_CAPABILITY: version},
+                    {"schemaVersion": 2, protocol.SOLVE_SETTINGS_CAPABILITY: version},
+                    {"schemaVersion": 1, protocol.SOLVE_SETTINGS_CAPABILITY: version + 1},
+                    {"schemaVersion": 1, protocol.SOLVE_SETTINGS_CAPABILITY: True}):
+        path.write_text(json.dumps(payload))
+        assert not requests.can_change_settings(tmp_path)
+
+
 def test_show_request_capability_and_one_pointer_per_press(tmp_path):
     request = entry()
     assert requests.show_request(tmp_path, request) is None
@@ -86,9 +99,12 @@ def test_show_request_capability_and_one_pointer_per_press(tmp_path):
         path.write_text(json.dumps(malformed))
         assert not requests.can_show(tmp_path)
     for value in (True, "1", 0, 2):
-        path.write_text(json.dumps({protocol.SHOW_REQUEST_CAPABILITY: value}))
+        path.write_text(json.dumps({"schemaVersion": 1, protocol.SHOW_REQUEST_CAPABILITY: value}))
         assert requests.show_request(tmp_path, request) is None
-    path.write_text(json.dumps({protocol.SHOW_REQUEST_CAPABILITY: 1}))
+    for schema in (None, True, 2, "1"):  # the capability file's own schema is checked first
+        path.write_text(json.dumps({"schemaVersion": schema, protocol.SHOW_REQUEST_CAPABILITY: 1}))
+        assert not requests.can_show(tmp_path)
+    path.write_text(json.dumps({"schemaVersion": 1, protocol.SHOW_REQUEST_CAPABILITY: 1}))
     first = requests.show_request(tmp_path, request)
     before = json.loads(first.read_text())
     assert requests.show_request(tmp_path, request) == first
