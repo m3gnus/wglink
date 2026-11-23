@@ -565,9 +565,10 @@ def test_clear_finished_does_not_remove_another_sessions_active_export(tmp_path)
     b = requests.RequestTracker()
     b.restore(requests.load_history(tmp_path))  # recovery calls an unfinished export notSent
     b.clear_finished(save)
-    submitted = requests.submitted(a.current(), manifest_sha256="a" * 64,
+    held = a.current()
+    submitted = requests.submitted(held, manifest_sha256="a" * 64,
                                   acknowledgement=True, request_status=True, confirmed=True)
-    a.replace(submitted, save)
+    assert a.update_entry(held, submitted, save)
     [recovered] = requests.load_history(tmp_path)
     assert recovered["requestId"] == "exporting"
     assert recovered["local"] == requests.SUBMITTED

@@ -53,7 +53,6 @@ ATTRIBUTE_SCHEMA = 1
 FEM_REGIONS_FEATURE = wglink_protocol.FEM_REGIONS_FEATURE
 FEM_REGION_PURPOSE = wglink_protocol.FEM_REGION_PURPOSE
 SURFACE_KINDS = wglink_protocol.FEM_SURFACE_KINDS
-CAPABILITY = "femRegions"
 UNAVAILABLE_MESSAGE = (
     "This Waveguide Generator does not offer FEM regions "
     "(update it, or turn FEM regions on). Send or Solve again to clear the FEM "
@@ -423,18 +422,14 @@ def face_descriptor(
     normal: Sequence[float] | None,
     bbox_min_cm: Sequence[float],
     bbox_max_cm: Sequence[float],
-    to_export_frame: Any = None,
 ) -> dict[str, Any]:
     """A face as WG matches it, in millimetres of the export frame.
 
-    ``to_export_frame`` maps a point (and, with ``vector=True``, a direction)
-    from the body's frame to the export frame; ``None`` means they coincide.
-    A transformed bounding box is the box of its eight transformed corners.
+    The caller passes values already in the export frame.
     """
 
     def point(value: Sequence[float]) -> list[float]:
-        mapped = to_export_frame(value) if to_export_frame else value
-        return [float(item) * CM_TO_MM for item in mapped]
+        return [float(item) * CM_TO_MM for item in value]
 
     corners = [
         point((x, y, z))
@@ -444,10 +439,9 @@ def face_descriptor(
     ]
     unit = None
     if normal is not None:
-        mapped = to_export_frame(normal, vector=True) if to_export_frame else normal
-        length = math.sqrt(sum(float(item) ** 2 for item in mapped))
+        length = math.sqrt(sum(float(item) ** 2 for item in normal))
         if length > 0:
-            unit = [float(item) / length for item in mapped]
+            unit = [float(item) / length for item in normal]
     return {
         "area_mm2": float(area_cm2) * CM_TO_MM * CM_TO_MM,
         "centroid_mm": point(centroid_cm),

@@ -100,19 +100,16 @@ def test_attributes_reject_foreign_values():
     assert fem.read_face_attribute(json.dumps({"schema": 1, "region_id": "x"})) is None
 
 
-def test_face_descriptor_converts_to_millimetres_in_export_frame():
-    def shift(value, vector=False):
-        return list(value) if vector else [value[0] + 1.0, value[1], value[2]]
-
+def test_face_descriptor_converts_to_millimetres():
     descriptor = fem.face_descriptor(
         area_cm2=2.0, centroid_cm=(0.5, 0.0, 1.0), normal=(0.0, 0.0, 2.0),
-        bbox_min_cm=(0.0, -1.0, 1.0), bbox_max_cm=(1.0, 1.0, 1.0), to_export_frame=shift,
+        bbox_min_cm=(0.0, -1.0, 1.0), bbox_max_cm=(1.0, 1.0, 1.0),
     )
     assert descriptor == {
         "area_mm2": 200.0,
-        "centroid_mm": [15.0, 0.0, 10.0],
+        "centroid_mm": [5.0, 0.0, 10.0],
         "normal": [0.0, 0.0, 1.0],
-        "bbox_mm": [[10.0, -10.0, 10.0], [20.0, 10.0, 10.0]],
+        "bbox_mm": [[0.0, -10.0, 10.0], [10.0, 10.0, 10.0]],
     }
 
 

@@ -171,10 +171,6 @@ class ActivityLog:
                 found[name] = total
         return found
 
-    def reset(self) -> None:
-        with self._lock:
-            self._counts.clear()
-
     def as_payload(self) -> Mapping[str, object]:
         """The shape the heartbeat publishes, when it publishes at all."""
 

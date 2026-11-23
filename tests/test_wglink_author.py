@@ -31,6 +31,11 @@ def author(monkeypatch):
     return module
 
 
+def _plain(summary) -> str:
+    """The pre-flight box's lines and warnings as plain text (the box renders them as HTML)."""
+    return "\n".join([*summary.lines, *(f"⚠ {warning}" for warning in summary.warnings)])
+
+
 def faces(*roles, area=100.0):
     return [
         {"index": index, "current_role": role, "area_mm2": area}
@@ -311,17 +316,17 @@ def test_an_unclassified_surface_body_points_at_both_correct_remedies(author):
         sources=[],
     ))
 
-    assert summary.text().startswith("⚠ Export is blocked")
-    assert "hide the body itself in the browser" in summary.text()
+    assert _plain(summary).startswith("⚠ Export is blocked")
+    assert "hide the body itself in the browser" in _plain(summary)
     assert (
         "select it and use Advanced → Declare Body… → Exterior shell"
-        in summary.text()
+        in _plain(summary)
     )
-    assert "Declare Body… is under Advanced." not in summary.text()
-    assert "Bodies included: none" not in summary.text()
-    assert "Sources: none" not in summary.text()
-    assert author.NO_SOURCE_WARNING not in summary.text()
-    assert "exclude the body" not in summary.text().casefold()
+    assert "Declare Body… is under Advanced." not in _plain(summary)
+    assert "Bodies included: none" not in _plain(summary)
+    assert "Sources: none" not in _plain(summary)
+    assert author.NO_SOURCE_WARNING not in _plain(summary)
+    assert "exclude the body" not in _plain(summary).casefold()
 
 
 def test_unclassified_name_does_not_select_the_surface_refusal_hint(author):
@@ -334,7 +339,7 @@ def test_unclassified_name_does_not_select_the_surface_refusal_hint(author):
         sources=[],
     ))
 
-    assert "Declare Body… is under Advanced." not in summary.text()
+    assert "Declare Body… is under Advanced." not in _plain(summary)
 
 
 def test_surface_refusal_code_adds_the_correct_manage_menu_hint(author):
@@ -346,9 +351,9 @@ def test_surface_refusal_code_adds_the_correct_manage_menu_hint(author):
         sources=[],
     ))
 
-    assert "Declare Body… is under Advanced." in summary.text()
-    assert "Advanced" in summary.text()
-    assert "exclude" not in summary.text().casefold()
+    assert "Declare Body… is under Advanced." in _plain(summary)
+    assert "Advanced" in _plain(summary)
+    assert "exclude" not in _plain(summary).casefold()
 
 
 def test_mixed_body_kinds_are_counted_by_name(author):
@@ -370,7 +375,7 @@ def test_the_summary_renders_as_escaped_html_with_bold_warnings(author):
     assert "&lt;Assembly&gt;" in rendered and "<Assembly>" not in rendered
     assert "<br>" in rendered
     assert rendered.count("<b>⚠") == 1
-    assert "⚠" in summary.text()
+    assert "⚠" in _plain(summary)
 
 
 def test_pre_flight_needs_a_gathered_report(author):
@@ -381,16 +386,21 @@ def test_pre_flight_needs_a_gathered_report(author):
 # ------------------------------------------------------------ failure copy
 
 
+def _failure_message(author, action, exc):
+    text = author.wglink_text
+    return text.user_message(exc, action=text.action_verb(action))
+
+
 def test_a_failure_message_keeps_internal_detail_out_of_the_box(author):
-    message = author.failure_message(
-        "Sources & Mesh…", RuntimeError("Fusion refused\nthe appearance")
+    message = _failure_message(
+        author, "Sources & Mesh…", RuntimeError("Fusion refused\nthe appearance")
     )
     assert message == "Waveguide Generator could not save settings for this model. This has been recorded."
 
 
 def test_long_or_empty_internal_detail_does_not_change_the_user_message(author):
     for exc in (RuntimeError("x" * 500), RuntimeError(""), None):
-        assert author.failure_message("Send to WG", exc) == (
+        assert _failure_message(author, "Send to WG", exc) == (
             "Waveguide Generator could not send this model. This has been recorded.")
 
 

@@ -154,7 +154,6 @@ def estimate_triangles(
     mesh: Mapping[str, Any],
     *,
     solved_fraction: float = 1.0,
-    source_perimeters_mm: Mapping[str, float] | None = None,
     curvature_regions: Sequence[Mapping[str, float]] | None = None,
     surface_deviation_mm: float = protocol.MESH_DEFAULTS["surface_deviation_mm"],
 ) -> dict[str, Any]:
@@ -200,7 +199,7 @@ def estimate_triangles(
     rings = []
     distance = mesh["grading_distance_mm"]
     for source, (area, size) in zip(sources, source_regions):
-        perimeter = (source_perimeters_mm or {}).get(source["id"], 2 * math.sqrt(math.pi * area))
+        perimeter = 2 * math.sqrt(math.pi * area)
         if not math.isfinite(perimeter) or perimeter <= 0:
             raise MeshSettingsError("The estimate needs positive source perimeters.")
         for index in range(32):

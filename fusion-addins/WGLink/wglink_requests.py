@@ -97,8 +97,6 @@ _OPEN_WG = wglink_protocol.REQUEST_STATUS_OPEN_WG
 _SEND_AGAIN = {"id": "sendAgain", "label": "Send again"}
 _SOLVE_AGAIN = {"id": "sendAgain", "label": "Solve again"}
 SEND_AGAIN_ID = _SEND_AGAIN["id"]
-#: The actions the palette carries out: WG's shared ones, and Send/Solve again.
-ACTION_IDS = wglink_protocol.REQUEST_STATUS_ACTION_IDS + (SEND_AGAIN_ID,)
 
 
 def new_request(request_id: str, kind: str, document_name: object, *,
@@ -718,11 +716,6 @@ def save(ipc: Path, request: Mapping[str, Any]) -> Path:
         return wglink_status.write_status_record(Path(ipc), RECORD_FILENAME, payload)
 
 
-def load(ipc: Path, *, now: float | None = None) -> dict[str, Any] | None:
-    entries = load_history(ipc, now=now)
-    return entries[0] if entries else None
-
-
 def _advertises_exactly(ipc: Path, name: str, version: int) -> bool:
     """Whether WG's capability file (schema checked by ``wglink_inbox``) names ``name`` at ``version``."""
     return wglink_inbox._int_value(wglink_inbox._capabilities(ipc), name) == version
@@ -824,21 +817,6 @@ class RequestTracker:
             if save is not None and self._request is not None:
                 save(self._payload())
 
-    def replace(self, request: Mapping[str, Any],
-                save: Callable[[dict[str, Any]], object] | None = None
-                ) -> tuple[dict[str, Any] | None, bool]:
-        """``(previous, taken)``: the update is taken only for the request held."""
-
-        with self._lock:
-            previous = copy.deepcopy(self._request)
-            if previous is None or previous.get("requestId") != request.get("requestId"):
-                return previous, False
-            self._request = _updated(request)
-            self._entries = [copy.deepcopy(self._request) if e["requestId"] == request["requestId"] else e for e in self._entries]
-            if save is not None:
-                save(self._payload())
-            return previous, True
-
     def _payload(self) -> dict[str, Any]:
         return {"schema": RECORD_SCHEMA, "entries": copy.deepcopy(self._entries)}
 
@@ -904,11 +882,11 @@ class RequestTracker:
 
 
 __all__ = [
-    "ACTION_IDS", "EXPORTING", "NOT_SENT", "NOT_TAKEN", "POLL_HIDDEN_SECONDS",
+    "EXPORTING", "NOT_SENT", "NOT_TAKEN", "POLL_HIDDEN_SECONDS",
     "POLL_QUIET_SECONDS", "POLL_VISIBLE_SECONDS", "QUIET_SECONDS", "RECORD_FILENAME",
     "is_quiet", "replaces",
     "RequestTracker", "SEND", "SEND_AGAIN_ID", "SOLVE", "SUBMITTED", "TAKEN",
-    "TAKEN_UNCONFIRMED", "UNCONFIRMED", "diagnostics", "following", "load", "new_request",
+    "TAKEN_UNCONFIRMED", "UNCONFIRMED", "diagnostics", "following", "new_request",
     "not_sent", "outcome", "poll", "repeat_question", "request_path", "save", "submitted",
     "terminal", "view", "withdraw", "load_history", "bounded", "can_show", "show_request",
 ]

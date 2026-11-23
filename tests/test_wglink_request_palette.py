@@ -358,9 +358,6 @@ def test_a_late_status_for_an_earlier_request_never_changes_the_current_one(
 
     assert shown["diagnostics"]["requestId"] == second
     assert "Solved" not in shown["headline"]
-    # And an update computed for the first request is refused outright.
-    stale = dict(fixture.module._requests.current(), requestId=first)
-    assert fixture.module._requests.replace(stale)[1] is False
 
 
 def test_a_restart_resumes_the_request_without_sending_it_again(monkeypatch, tmp_path: Path) -> None:
@@ -398,7 +395,7 @@ def test_a_request_whose_export_never_finished_reads_not_sent_after_a_restart(tm
     record = wglink_requests.new_request("req-1", SOLVE, "Horn A")
     wglink_requests.save(tmp_path, record)
 
-    loaded = wglink_requests.load(tmp_path)
+    loaded = _latest(tmp_path)
 
     assert loaded["local"] == wglink_requests.NOT_SENT
     assert wglink_requests.terminal(loaded)
@@ -489,7 +486,7 @@ def test_every_local_line_is_user_text(kind: str, name: str | None) -> None:
                      *(action["label"] for action in shown["actions"])]:
             if text:
                 assert wglink_protocol.user_text_violations(text, names=(name,)) == [], text
-        assert {action["id"] for action in shown["actions"]} <= set(wglink_requests.ACTION_IDS)
+        assert {action["id"] for action in shown["actions"]} <= {*wglink_protocol.REQUEST_STATUS_ACTION_IDS, wglink_requests.SEND_AGAIN_ID}
     question = wglink_requests.repeat_question(base)
     assert wglink_protocol.user_text_violations(question, names=(name,)) == []
 
@@ -740,8 +737,8 @@ def test_an_old_unfinished_record_is_retained_calmly(tmp_path: Path) -> None:
     request = _submitted(tmp_path)
     wglink_requests.save(tmp_path, request)
 
-    assert wglink_requests.load(tmp_path, now=2.0)["requestId"] == "req-1"
-    old = wglink_requests.load(tmp_path, now=2.0 + wglink_requests.RECORD_MAX_AGE_SECONDS)
+    assert _latest(tmp_path, now=2.0)["requestId"] == "req-1"
+    old = _latest(tmp_path, now=2.0 + wglink_requests.RECORD_MAX_AGE_SECONDS)
     assert old["requestId"] == "req-1"
     assert wglink_requests.view(old, now=2.0 + wglink_requests.RECORD_MAX_AGE_SECONDS)["headline"] == "Check in WG"
 
@@ -754,7 +751,7 @@ def test_a_quiet_request_resumes_at_start_up_without_opening_the_palette(
     _write_ack(fixture.ipc, fixture.request_id, _ack_payload(
         fixture.request_id, "accepted", kind=SOLVE, manifestSha256=fixture.request["manifestSha256"]))
     _tick(fixture)
-    record = wglink_requests.load(fixture.ipc)
+    record = _latest(fixture.ipc)
     record.update(quiet=True, heardAt=record["heardAt"] - wglink_requests.QUIET_SECONDS)
     wglink_requests.save(fixture.ipc, record)
     fixture.module.stop(None)
@@ -816,7 +813,7 @@ def test_a_request_that_was_not_sent_is_recorded(monkeypatch, tmp_path: Path) ->
 
     _run(fixture.module, "solve")
 
-    assert wglink_requests.load(fixture.ipc)["local"] == wglink_requests.NOT_SENT
+    assert _latest(fixture.ipc)["local"] == wglink_requests.NOT_SENT
     assert _palette(fixture).load()["headline"] == "Horn A was not sent to Waveguide Generator."
 
 
@@ -1477,3 +1474,9 @@ def test_a_new_request_shortens_an_armed_quiet_look(monkeypatch, tmp_path: Path)
     assert len(armed) == 2 and module._request_poll_armed is True
     prompt.function()  # the current one looks and re-arms once
     assert len(armed) == 3 and armed[2].delay == wglink_requests.POLL_VISIBLE_SECONDS
+
+
+def _latest(ipc: Path, *, now: float | None = None):
+    """The newest record the palette would restore from ``ipc``, or None."""
+    entries = wglink_requests.load_history(ipc, now=now)
+    return entries[0] if entries else None

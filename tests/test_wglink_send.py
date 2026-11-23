@@ -857,9 +857,9 @@ def test_unclassified_surface_name_does_not_add_exclusion_advice(
     assert report["has_unclassified_visible_surface_refusal"] is True
     assert "A visible surface body has no purpose set" in report["scope_error"]
     assert "hide the body itself" in report["scope_error"]
-    assert "exclude" not in summary.text().casefold()
-    assert "Advanced → Declare Body… → Exterior shell" in summary.text()
-    assert "Declare Body… is under Advanced." not in summary.text()
+    assert "exclude" not in _plain(summary).casefold()
+    assert "Advanced → Declare Body… → Exterior shell" in _plain(summary)
+    assert "Declare Body… is under Advanced." not in _plain(summary)
 
 
 def test_step_body_counter_handles_solid_shell_mixed_and_ignores_names(send_module):
@@ -3896,3 +3896,8 @@ def test_refresh_inventory_preserves_preflight_values_and_refusals(send_module, 
     monkeypatch.setattr(send_module, "_scope_walk", original_walk)
     # A subsequent read-only preview also validates fresh state, just as execute does.
     assert send_module.preflight_scope(app, options) == expected
+
+
+def _plain(summary) -> str:
+    """The pre-flight box's lines and warnings as plain text (the box renders them as HTML)."""
+    return "\n".join([*summary.lines, *(f"⚠ {warning}" for warning in summary.warnings)])

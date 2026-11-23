@@ -75,7 +75,6 @@ PROBLEMS = {
     "model_changed": ("This model changed after WG checked it.", "Refresh CAD Link in WG, then try again."),
     "workspace": ("This model has no usable WGLink folder.", "Choose the folder in WG under Settings → CAD Link, then try again."),
     "delivery_write": ("This model was saved, but Waveguide Generator has not received it.", "Check that the WGLink folder is writable, then send again."),
-    "delivery": ("Waveguide Generator could not receive this model.", "Send or Solve again from Fusion."),
     "solve_settings": ("Some solve settings in the Waveguide Generator panel cannot be used.", "Correct the highlighted settings in the panel, then solve again."),
     "recovery": ("The model's previous update was interrupted.", "Undo the interrupted update or insert a fresh copy from WG."),
     "update_interrupted": ("The model's update stopped before it was complete.", "Use Undo in Fusion before trying again."),

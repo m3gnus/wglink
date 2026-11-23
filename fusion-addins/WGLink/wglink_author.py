@@ -50,7 +50,6 @@ class AuthorError(wglink_text.UserFacing):
 # ---------------------------------------------------------------- source roles
 
 SOURCE_ROLES = wglink_protocol.SOURCE_ROLES
-DEFAULT_SOURCE_ROLE = "HF"
 CLEAR_SOURCE_LABEL = "Clear WG source"
 
 # ``PORT_EXIT`` was the original name for the passive-cardioid port role.
@@ -335,7 +334,6 @@ _DECLARATION_HELP = {
 # Historical declared domains remain readable in pre-flight data, but the
 # Send/Solve UI no longer authors one: WG chooses the domain automatically.
 DOMAIN_PLANES = ("x0", "y0")
-AXIS_FOR_DOMAIN_PLANE = {"x0": 0, "y0": 1}
 DOMAIN_PLANE_LABEL = {"x0": "x = 0", "y0": "y = 0"}
 
 
@@ -466,10 +464,6 @@ def plan_body_declaration(
 NO_SOURCE_WARNING = wglink_protocol.finding_text(
     wglink_protocol.preflight_finding("no_drive", wglink_protocol.NO_DRIVE_MESSAGE)
 )
-LOG_HINT = (
-    "The full traceback is in Fusion's Text Commands palette "
-    "(View → Show Text Commands)."
-)
 
 _BODY_KIND_NOUNS = (
     ("solid", "solid", "solids"),
@@ -484,14 +478,6 @@ class Preflight:
 
     lines: tuple[str, ...]
     warnings: tuple[str, ...]
-
-    def text(self) -> str:
-        blocks = list(self.lines)
-        if self.warnings:
-            if blocks:
-                blocks.append("")
-            blocks.extend(f"⚠ {warning}" for warning in self.warnings)
-        return "\n".join(blocks)
 
     def html(self) -> str:
         rows = [html.escape(line) for line in self.lines]
@@ -605,10 +591,6 @@ def preflight_summary(
 
 
 # ------------------------------------------------------- user-facing failures
-
-
-def failure_message(action: str, exc: BaseException | None) -> str:
-    return wglink_text.user_message(exc, action=wglink_text.action_verb(action))
 
 
 def preflight_unavailable(exc: BaseException | None, *, refusal: bool = False) -> str:
