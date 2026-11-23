@@ -1437,3 +1437,43 @@ def test_pending_file_reuses_atomic_writer_and_preserves_previous_on_failure(mon
     assert path.read_bytes() == original
     module._load_pending_settings()
     assert _pending(module) == {"doc-1": {"frequencyCount": 41}}
+
+
+def test_a_new_request_shortens_an_armed_quiet_look(monkeypatch, tmp_path: Path) -> None:
+    """R9a: a 30 s quiet look already armed gives way to the new request's sooner one."""
+
+    fixture = _transfer(monkeypatch, tmp_path, "WGLink_palette_poll_shortens")
+    module = fixture.module
+    armed: list[list[object]] = []
+
+    class _Timer:
+        def __init__(self, delay, function):
+            self.delay, self.function, self.cancelled = delay, function, False
+
+        def cancel(self):
+            self.cancelled = True
+
+    def start(delay, function):
+        timer = _Timer(delay, function)
+        armed.append(timer)
+        return timer
+
+    monkeypatch.setattr(module, "_start_timer", start)
+    intervals = [wglink_requests.POLL_QUIET_SECONDS]
+    monkeypatch.setattr(module._requests, "poll_interval", lambda: intervals[0])
+    monkeypatch.setattr(module, "_poll_requests_once", lambda: None)
+
+    module._arm_request_poll()
+    module._arm_request_poll()  # the same or a later look keeps the armed timer
+    assert [t.delay for t in armed] == [wglink_requests.POLL_QUIET_SECONDS]
+
+    intervals[0] = wglink_requests.POLL_VISIBLE_SECONDS  # a new Send: followed again
+    module._arm_request_poll()
+    quiet, prompt = armed
+    assert quiet.cancelled and not prompt.cancelled
+    assert prompt.delay == wglink_requests.POLL_VISIBLE_SECONDS
+
+    quiet.function()  # a replaced timer that fired anyway does nothing
+    assert len(armed) == 2 and module._request_poll_armed is True
+    prompt.function()  # the current one looks and re-arms once
+    assert len(armed) == 3 and armed[2].delay == wglink_requests.POLL_VISIBLE_SECONDS

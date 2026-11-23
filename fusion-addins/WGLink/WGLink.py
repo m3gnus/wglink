@@ -1600,6 +1600,11 @@ _requests_palette_ready = False
 _requests_palette_handlers: list[object] = []
 _request_poll_armed = False
 _request_poll_lock = threading.Lock()
+# The armed look: when it is due (monotonic), its timer, and a generation that
+# a replaced timer's late callback finds changed, so it does nothing.
+_request_poll_due: float | None = None
+_request_poll_timer: object | None = None
+_request_poll_generation = 0
 # "Send again" pressed in the palette: (operation, monotonic deadline). Taken
 # by the next Send or Solve dialog of that operation, and only by it.
 _force_new_request: tuple[str, float] | None = None
@@ -2128,32 +2133,49 @@ def _follow(request: dict[str, object]) -> None:
 
 
 def _arm_request_poll(delay: float | None = None) -> None:
-    """One timer at a time looks at the followed request, while it is worth it."""
+    """One timer at a time looks at the followed request, while it is worth it.
 
-    global _request_poll_armed
+    An armed timer is kept unless this call wants the look sooner: a new Send
+    or Solve after a request went quiet (a 30 s look) replaces it with one at
+    the shorter interval, so the new request's first status is not held back.
+    """
+
+    global _request_poll_armed, _request_poll_due, _request_poll_timer, _request_poll_generation
     interval = _requests.poll_interval() if delay is None else delay
     if interval is None:
         return
+    due = time.monotonic() + interval
     with _request_poll_lock:
-        if _request_poll_armed:
+        if _request_poll_armed and _request_poll_due is not None and _request_poll_due <= due:
             return
-        _request_poll_armed = True
-    _start_timer(interval, wglink_activity.carrying(_poll_requests_due))
+        replaced = _request_poll_timer if _request_poll_armed else None
+        _request_poll_generation += 1
+        generation = _request_poll_generation
+        _request_poll_armed, _request_poll_due, _request_poll_timer = True, due, None
+    if replaced is not None:
+        replaced.cancel()
+    timer = _start_timer(interval, wglink_activity.carrying(lambda: _poll_requests_due(generation)))
+    with _request_poll_lock:
+        if generation == _request_poll_generation:
+            _request_poll_timer = timer
     if _timers_closed:
         with _request_poll_lock:
             _request_poll_armed = False  # stop() closed the timers: nothing is armed
 
 
-def _poll_requests_due() -> None:
+def _poll_requests_due(generation: int | None = None) -> None:
     """The timer thread: look once, hand any change to the main thread, re-arm.
 
     Reads WG's files and nothing of Fusion. A failure to look is the next
-    look's to retry; it never ends the following.
+    look's to retry; it never ends the following. A timer a sooner one
+    replaced (``generation`` no longer current) does nothing.
     """
 
-    global _request_poll_armed
+    global _request_poll_armed, _request_poll_due, _request_poll_timer
     with _request_poll_lock:
-        _request_poll_armed = False
+        if generation is not None and generation != _request_poll_generation:
+            return
+        _request_poll_armed, _request_poll_due, _request_poll_timer = False, None, None
     try:
         _poll_requests_once()
     except Exception:  # noqa: BLE001 - monitoring outlives one bad look
