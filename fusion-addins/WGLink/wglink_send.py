@@ -1603,6 +1603,49 @@ def return_state(app: object, options: dict[str, Any] | None = None) -> dict[str
         mesh = _mesh_snapshot(design, sources, [body for _item, body in included_pairs], source_face_keys)
     except wglink_core.WgLinkError as exc:
         return {"hash": None, "reason": str(exc)}
+    automatic_domain = bool(opts.get("automatic_domain"))
+    cut_state = (
+        read_cut_provenance(
+            design, included_pairs, walk["export_frame"], walk["geometry"]
+        )
+        if automatic_domain
+        else []
+    )
+    return _return_state_of(
+        app, design, opts,
+        scope=scope,
+        included_pairs=included_pairs,
+        records=records,
+        transforms=transforms,
+        sources=sources,
+        mesh=mesh,
+        fem_regions=fem_regions,
+        region_exports=region_exports,
+        cut_state=cut_state,
+    )
+
+
+def _return_state_of(
+    app: object,
+    design: object,
+    opts: dict[str, Any],
+    *,
+    scope: dict[str, Any],
+    included_pairs: list[tuple[dict[str, Any], object]],
+    records: list[dict[str, Any]],
+    transforms: dict[str, tuple[list[list[float]], str | None]],
+    sources: list[dict[str, Any]],
+    mesh: dict[str, Any],
+    fem_regions: list[dict[str, Any]],
+    region_exports: list[tuple[Any, object]],
+    cut_state: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The return-state fingerprint of an already surveyed scope.
+
+    The one place the state is assembled and hashed, for ``return_state`` (the
+    heartbeat) and for ``send``, which passes the survey it has just made.
+    """
+
     bodies = []
     for item, body in included_pairs:
         bodies.append({
@@ -1633,13 +1676,6 @@ def return_state(app: object, options: dict[str, Any] | None = None) -> dict[str
         sources=sources,
     )
     automatic_domain = bool(opts.get("automatic_domain"))
-    cut_state = (
-        read_cut_provenance(
-            design, included_pairs, walk["export_frame"], walk["geometry"]
-        )
-        if automatic_domain
-        else []
-    )
     document_up = fusion_document_up(app) if bool(opts.get("document_up")) else None
     state = {
         "selection": scope["selection"],
@@ -4876,10 +4912,31 @@ def send(
     )
     _refuse_ambiguous_fem_drivers(region_exports, sources)
     mesh = _mesh_snapshot(design, sources, included_bodies, source_face_keys, face_members=face_members)
-    # After ``_sources``, deliberately: an adoption above has already written
-    # its stamps, so the fingerprint is taken of the document as it now is
-    # rather than of one that could not be fingerprinted at all.
-    return_state_snapshot = return_state(app, options)
+    # After ``_sources``, deliberately: the fingerprint is of the document as
+    # it now is. It must equal the heartbeat's ``return_state`` byte for byte,
+    # so the survey above is reused only where its inputs are exactly
+    # ``return_state``'s: no adoption wrote stamps during it, and the throat
+    # fractions came from the same planes (under an automatic domain Send
+    # ignores a declared domain; ``return_state`` does not).
+    try:
+        fingerprint_planes: tuple[str, ...] | None = resolve_domain_planes(options.get("domain"))
+    except wglink_core.WgLinkError:
+        fingerprint_planes = None
+    if not adopted_sources and fingerprint_planes == domain_planes:
+        return_state_snapshot = _return_state_of(
+            app, design, options,
+            scope=scope,
+            included_pairs=included_pairs,
+            records=records,
+            transforms=transforms,
+            sources=sources,
+            mesh=mesh,
+            fem_regions=fem_region_records,
+            region_exports=region_exports,
+            cut_state=cut_provenance,
+        )
+    else:
+        return_state_snapshot = return_state(app, options)
     return_state_hash = return_state_snapshot.get("hash")
     if not return_state_hash:
         raise wglink_core.WgLinkError(

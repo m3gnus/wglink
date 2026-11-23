@@ -1116,11 +1116,11 @@ def test_schema_1_1_stamp_stays_paired_with_fail_closed_fingerprint_guard(
 
     # These are one change: an old WG silently accepts a hash-less 1.1 bundle
     # while a new WG refuses it, so this guard must never relax while stamped 1.1.
-    monkeypatch.setattr(
-        send_module,
-        "return_state",
-        lambda _app, _options: {"hash": None, "reason": "simulated failure"},
-    )
+    # Send fingerprints through _return_state_of (its own survey) or
+    # return_state (after an adoption); both must fail closed.
+    failed = {"hash": None, "reason": "simulated failure"}
+    monkeypatch.setattr(send_module, "return_state", lambda _app, _options: failed)
+    monkeypatch.setattr(send_module, "_return_state_of", lambda *_args, **_kwargs: failed)
     with pytest.raises(
         send_module.wglink_core.WgLinkError,
         match="Could not fingerprint.*simulated failure",
