@@ -1464,3 +1464,20 @@ def test_edits_reuse_what_the_dialog_read_when_it_opened(scene, monkeypatch, tmp
         assert module.wglink_mesh_dialog._sync_mesh_dialog(inputs, state)
         assert "About" in items["mesh_estimate"].formattedText
     assert reads == []
+
+
+def test_a_recovered_zone_notice_keeps_the_combined_drivers_notice(scene):
+    """Both notices show when an old document has one role twice and stray zone paint."""
+
+    module = scene.module
+    paint = module.wglink_core._named_appearance
+    module.wglink_send.save_mesh_settings(scene.design, module.wglink_mesh.snapshot([], None))
+    scene.faces[1].appearance = paint(scene.app, scene.design, "PORT_EXIT")
+    scene.faces[2].appearance = paint(scene.app, scene.design, "PASSIVE_CARDIOID")
+    extra = AppearanceFace(paint(scene.app, scene.design, "WGMESH_stray"))
+    extra.area, extra.body, extra.entityToken, extra.attributes = 50, scene.cabinet, "face-3", Attributes()
+    scene.faces.append(extra)
+    scene.cabinet.faces.append(extra)
+    _, _, state = build(scene)
+    assert "saved drivers were combined" in state.notice
+    assert "Recovered" in state.notice

@@ -506,9 +506,11 @@ def _build_mesh_dialog(inputs, state):
         if orphans and saved is not None:
             # Paint whose zone the saved settings do not hold (a body copied in
             # from another document) blocks Send until it is kept or cleared here.
-            state.notice = (f"{len(orphans)} size zone{'s' if len(orphans) != 1 else ''} painted in the model "
-                            "had no saved settings and show as \"Recovered\". Keep, or remove the zone "
-                            "to clear its paint, then Save.")
+            recovered = (f"{len(orphans)} size zone{'s' if len(orphans) != 1 else ''} painted in the model "
+                         "had no saved settings and show as \"Recovered\". Keep, or remove the zone "
+                         "to clear its paint, then Save.")
+            # Keep an earlier notice (saved drivers combined into one row) beside this one.
+            state.notice = " ".join(filter(None, (state.notice, recovered)))
         for group_id in orphans:
             # Hand-painted labels may lack a usable id. Preserve their face
             # membership, but mint a valid id so Save can recover or clear them.
