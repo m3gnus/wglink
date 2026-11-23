@@ -782,6 +782,21 @@ def test_invalid_packaged_runtime_names_the_reinstall_remedy(
         core._repo_root({})
 
 
+def test_a_missing_resampler_names_the_one_install_path(core, monkeypatch, tmp_path: Path):
+    addin = tmp_path / "AddIns" / "WGLink"
+    addin.mkdir(parents=True)
+    monkeypatch.setattr(core, "ADDIN_DIR", addin)
+    monkeypatch.delenv("HORNLAB_FUSION_ADDIN_REPO", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(core.WgLinkError) as refusal:
+        core._repo_root({})
+
+    message = str(refusal.value)
+    assert "platform installer" in message and "scripts/dev_sync_wglink.py" in message
+    assert "symlink" not in message
+
+
 def _stub_no_op_update(core, monkeypatch, record, observed_bundles):
     """A no-op Update with Fusion stubbed; ``observed_bundles`` gets the bundle it judged."""
     design = types.SimpleNamespace()
