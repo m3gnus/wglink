@@ -163,3 +163,13 @@ def test_a_body_name_with_a_guarded_word_still_reaches_the_user(monkeypatch):
     reason = {"name": "Gate manifest", "reason_code": "hidden_painted", "source_roles": ["HF"], "reason": "r"}
 
     assert "“Gate manifest”" in wording.scope_message(WgReturnError("x", reasons=[reason]))
+
+
+@pytest.mark.parametrize("operation", ["insert", "update"])
+def test_a_summary_reads_a_skipped_deviation_as_unmeasured(monkeypatch, operation):
+    """An unmeasured Insert/Update reports deviation None; its summary must still render."""
+
+    ui = _UI(_Panels(), _Definitions(reserve_ids=False))
+    shell = _load_instance(monkeypatch, f"WGLink_wording_no_deviation_{operation}", ui)
+    text = shell._summary(operation, {"deviation": None, "warnings": []})
+    assert "Deviation" in text

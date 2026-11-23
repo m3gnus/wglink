@@ -1145,7 +1145,7 @@ def _summary(operation: str, report: dict[str, object]) -> str:
         # The plan already states what changed, in the plan's own words.
         return str(report.get("summary", ""))
     if operation == "insert":
-        deviation = report.get("deviation", {})
+        deviation = report.get("deviation") or {}
         # State both names once, here: the label the link now carries and WG's
         # own name for the design, which the parameter namespace follows. The
         # two are allowed to differ and a user who has not been told they are
@@ -1166,7 +1166,7 @@ def _summary(operation: str, report: dict[str, object]) -> str:
             f"{_warnings(report)}"
         )
     if operation == "update":
-        deviation = report.get("deviation", {})
+        deviation = report.get("deviation") or {}
         return (
             "The Waveguide Generator add-in finished updating the linked model.\n"
             f"Fit points moved: {report.get('fit_points_moved', 0)}\n"
