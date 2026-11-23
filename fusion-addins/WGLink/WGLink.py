@@ -3323,20 +3323,14 @@ def _workspace(ui: object) -> object:
     return workspace
 
 
-# How old a cached observation may get before a refresh that is waiting on the
-# throttle must be allowed through. It is no longer a ceiling on what may be
+# The age at which a cached observation used to be withdrawn, kept so tests can
+# prove nothing is withdrawn past it. It is not a ceiling on what may be
 # *published*: a cache-only heartbeat that refused to publish anything past a
 # minute left a linked idle document with no baseline at all, and WG cannot ask
 # for a model whose state it was never told. What may be published is governed
 # by the revision tokens instead, which say exactly how current an observation
 # is without anyone inspecting geometry.
 GEOMETRY_STATE_MAX_AGE_SECONDS = 60.0
-GEOMETRY_STATE_DUTY_CYCLE = 12.0
-# The throttle may never outlive the observation it is protecting. While these
-# two disagreed -- 120 against 60 -- an expensive document postponed its
-# refresh for two minutes, and the state that refresh was waiting to replace
-# had aged out one minute earlier.
-GEOMETRY_STATE_MAX_WAIT_SECONDS = GEOMETRY_STATE_MAX_AGE_SECONDS
 
 
 
@@ -3541,13 +3535,14 @@ def _linked_records_now() -> dict | None:
     return records or None
 
 
-def _service_geometry_refresh(*, throttle: bool = True) -> None:
+def _service_geometry_refresh() -> None:
     """Pay for a requested inspection on the main thread, at most once.
 
-    The tick is the only place a Fusion API call may run, so it is where a
-    refresh is carried out -- but it is the carrier, never the cause. With
-    nothing pending this returns immediately, which is what makes the
-    heartbeat-caused inspection count zero.
+    A command's follow-up (and start-up or a WG handoff) carries a refresh;
+    it is the carrier, never the cause. With nothing pending this returns
+    immediately, which is what makes the heartbeat-caused inspection count
+    zero. The command that asked pays now: it runs once and has no later pass
+    to defer to.
 
     Three things can spend a request without measuring, and all three matter:
 
@@ -3558,19 +3553,6 @@ def _service_geometry_refresh(*, throttle: bool = True) -> None:
       request here would walk a model WGLink has never touched -- the exact
       cost the unlinked fast path exists to avoid, arriving by another door.
     * the measurement ran. That is the ordinary case.
-
-    The duty cycle survives here, and only here: it no longer defers a
-    measurement the heartbeat wanted (the heartbeat wants none), it bounds what
-    a stream of explicit causes may cost on a document where one measurement is
-    expensive. It is capped at ``GEOMETRY_STATE_MAX_AGE_SECONDS`` so it can
-    never outlive the observation it is protecting, and it is never applied
-    against a cache entry belonging to a different document -- switching away
-    from an expensive model must not throttle the one switched to.
-
-    ``throttle=False`` is what production uses: a command's own follow-up
-    runs once and has no next pass to defer to, so the command, the explicit
-    cause, pays now. The throttled default is the former watch tick's rule
-    and is now exercised only by tests.
     """
 
     global _geometry_refresh_pending
@@ -3581,18 +3563,9 @@ def _service_geometry_refresh(*, throttle: bool = True) -> None:
     if document_id is None or pending.get("document_id") != document_id:
         _geometry_refresh_pending = None
         return
-    cached = _geometry_state_cache
-    if throttle and cached is not None and cached["key"][0] == document_id:
-        wait = min(
-            float(cached["cost_ms"]) / 1000.0 * GEOMETRY_STATE_DUTY_CYCLE,
-            GEOMETRY_STATE_MAX_WAIT_SECONDS,
-        )
-        if time.monotonic() - float(cached["at"]) < wait:
-            return
-    # Spent here, once, for every outcome that is not "still waiting": a
-    # request left standing after the tick decided not to answer it is
-    # retried on the next tick and the next, which is a periodic inspection
-    # attempt wearing an explicit cause's clothes.
+    # Spent here, once, for every outcome: a request left standing would be
+    # retried by every later command, which is a periodic inspection attempt
+    # wearing an explicit cause's clothes.
     _geometry_refresh_pending = None
     try:
         linked = _linked_records_now() is not None
@@ -5281,11 +5254,9 @@ def _after_command() -> None:
     user is now in, read-only.
     """
 
-    # No tick will come back for a request the duty cycle defers, so this
-    # command pays for its own refresh now (review M1).
     snapshot = None
     try:
-        _service_geometry_refresh(throttle=False)
+        _service_geometry_refresh()
         snapshot = _fusion_snapshot()
         if _claims_outstanding():
             _settle_claims(snapshot)

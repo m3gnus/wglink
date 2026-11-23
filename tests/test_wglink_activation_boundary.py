@@ -763,8 +763,7 @@ def test_back_to_back_commands_each_pay_for_their_refresh_with_coordination_off(
         _declare_command(module)
         _deliver_every_event(fixture.app)
         assert _count(module, "geometry_measurement", "command:declare") == 1
-        # The first measurement was expensive: the duty cycle would now defer
-        # the next request for twelve seconds.
+        # The first measurement was expensive; the next command still pays.
         module._geometry_state_cache["cost_ms"] = 1000.0
         fixture.body.revisionId = "revision-2"
 

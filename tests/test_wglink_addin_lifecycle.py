@@ -2146,7 +2146,6 @@ def test_the_heartbeat_reports_a_moved_body_without_re_measuring(monkeypatch) ->
     module, _design, body = _tick_module(monkeypatch, "WGLink_tick_revision")
     _prime_measured_state(module)
     calls = _count_measurements(monkeypatch, module)
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
 
     module._document_links()
     body.revisionId = "revision-2"
@@ -2165,37 +2164,28 @@ def test_the_heartbeat_reports_a_moved_body_without_re_measuring(monkeypatch) ->
     assert refreshed["geometry_state"] == "cached"
 
 
-def test_a_costly_measurement_throttles_the_next_explicit_refresh(monkeypatch) -> None:
-    """The duty cycle now bounds explicit refreshes, which is all that is left.
+def test_a_costly_measurement_does_not_defer_the_next_explicit_refresh(monkeypatch) -> None:
+    """The command that asks for a refresh pays for it now, however costly.
 
-    Nothing periodic can ask for a measurement any more, so the cycle no longer
-    defers a heartbeat's own recompute. What it still does is bound a stream of
-    explicit causes -- a burst of commands, repeated document switches -- to a
-    small share of Fusion's main thread on a document where one measurement is
-    expensive. The request stays pending while it waits, so nothing is lost.
+    Production carries a refresh only in a command's own follow-up, which runs
+    once and has no later pass to defer to, so an expensive last measurement
+    must not leave the request waiting.
     """
 
     module, _design, body = _tick_module(monkeypatch, "WGLink_tick_duty")
-    real = module.wglink_send.return_state
-
-    def slow(app, options=None):
-        time.sleep(0.02)
-        return real(app, options)
-
-    monkeypatch.setattr(module.wglink_send, "return_state", slow)
     _prime_measured_state(module)
     calls = _count_measurements(monkeypatch, module)
+    module._geometry_state_cache["cost_ms"] = 20_000.0
 
     body.revisionId = "revision-2"
     _ask_for_refresh(module, "command")
     module._service_geometry_refresh()
 
-    assert calls == []
-    assert module._geometry_refresh_pending is not None
+    assert len(calls) == 1
+    assert module._geometry_refresh_pending is None
     timings: dict[str, float] = {}
     module._document_links(timings)
-    assert timings["geometry_state"] == "stale"
-    assert timings["geometry_state_ms"] < 20.0
+    assert timings["geometry_state"] == "cached"
 
 
 def _claim_in_place(monkeypatch, module) -> None:
@@ -2283,13 +2273,13 @@ def _carry_refresh(module) -> None:
 
 
 def _guarded_document(monkeypatch, name: str):
-    """A real linked document, one published heartbeat, and a deferring cache.
+    """A real linked document, one published heartbeat, and a costly cache.
 
-    The cache is told its last measurement cost a second, so the duty cycle
-    postpones the next one for twelve; four seconds later the heartbeat still
-    publishes the token measured before the edit. That token is exactly what WG
-    holds and hands back as ``expected_return_state_hash``, which is what let a
-    guarded operation compare a stale value with itself and pass.
+    The cache is told its last measurement cost a second; four seconds later,
+    with no command having asked for a refresh, the heartbeat still publishes
+    the token measured before an edit. That token is exactly what WG holds and
+    hands back as ``expected_return_state_hash``, which is what let a guarded
+    operation compare a stale value with itself and pass.
     """
 
     panels = _Panels()
@@ -2379,7 +2369,7 @@ def test_a_cached_token_does_not_authorize_an_edited_managed_body(
     """The guard is optimistic concurrency, so it has to observe the present.
 
     WG holds the token the heartbeat published; the user then edits the managed
-    body; the next tick is still inside the duty cycle and republishes that same
+    body; the next heartbeat, with no refresh asked for, republishes that same
     token. Comparing WG's expectation against the snapshot therefore compared a
     stale value with itself and passed, and ``wglink_core.update`` went on to
     rebuild sketches and parameters over the edit.
@@ -2589,7 +2579,6 @@ def test_a_refresh_is_dropped_when_the_document_it_named_is_no_longer_active(
 
     fixture = _guarded_document(monkeypatch, "WGLink_refresh_wrong_document")
     module = fixture.module
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _count_measurements(monkeypatch, module)
     fixture.body.revisionId = "revision-2"
     _ask_for_refresh(module, "command")
@@ -2605,44 +2594,10 @@ def test_a_refresh_is_dropped_when_the_document_it_named_is_no_longer_active(
     assert module._geometry_refresh_pending is None
 
 
-def test_the_refresh_throttle_never_outlives_the_observation_it_protects(
+def test_a_switch_is_measured_whatever_the_previous_document_cost(
     monkeypatch,
 ) -> None:
-    """A wait longer than the state it defends is a wait that defends nothing.
-
-    While the cap was two minutes and the observation's own ceiling one, an
-    expensive document postponed the measurement past the point where the state
-    it was waiting to replace had already been withdrawn.
-    """
-
-    fixture = _guarded_document(monkeypatch, "WGLink_throttle_cap")
-    module = fixture.module
-    monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    calls = _count_measurements(monkeypatch, module)
-    module._geometry_state_cache["cost_ms"] = 20_000.0
-    fixture.body.revisionId = "revision-2"
-    _ask_for_refresh(module, "command")
-
-    assert module.GEOMETRY_STATE_MAX_WAIT_SECONDS <= (
-        module.GEOMETRY_STATE_MAX_AGE_SECONDS
-    )
-    for _tick in range(20):
-        fixture.clock.value += 4.0
-        _carry_refresh(module)
-
-    assert len(calls) == 1
-    assert module._geometry_refresh_pending is None
-
-
-def test_a_switch_is_not_throttled_by_the_previous_documents_cost(
-    monkeypatch,
-) -> None:
-    """One document's expense is not a reason to withhold another's state.
-
-    The throttle reads the cache's cost and age. Applied to a cache entry
-    belonging to the document just switched away from, a dense model would
-    silently delay the new document's first measurement by up to the full cap.
-    """
+    """One document's expense is not a reason to withhold another's state."""
 
     fixture = _guarded_document(monkeypatch, "WGLink_throttle_other_document")
     module = fixture.module
@@ -2924,7 +2879,6 @@ def test_a_request_lost_before_it_is_answered_is_asked_again(
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_lost_request")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _count_measurements(monkeypatch, module)
     real_id = module._active_document_id
 
@@ -2964,7 +2918,6 @@ def test_a_refresh_for_a_document_whose_links_went_is_spent_without_walking_it(
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_links_vanished")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     _ask_for_refresh(module, "document-seen")
     assert module._geometry_refresh_pending is not None
     calls = _count_measurements(monkeypatch, module)
@@ -3012,7 +2965,6 @@ def test_a_document_that_cannot_be_measured_is_not_retried_every_tick(
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_retry_rate")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _unmeasurable(monkeypatch, module)
 
     for _tick in range(20):
@@ -3039,7 +2991,6 @@ def test_a_document_that_becomes_measurable_recovers_by_itself(
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_retry_recovery")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     clock = types.SimpleNamespace(value=1000.0)
     monkeypatch.setattr(module.time, "monotonic", lambda: clock.value)
     real_state = module.wglink_send.return_state
@@ -3077,7 +3028,6 @@ def test_a_failed_measurement_is_never_published_as_a_measurement(
     """
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_failed_measurement")
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     _unmeasurable(monkeypatch, module)
 
     _ask_for_refresh(module, "document-seen")
@@ -3096,7 +3046,6 @@ def test_a_failed_measurement_does_not_evict_the_last_real_observation(
     """The observation WG is working from outlives a measurement that failed."""
 
     module, _design, body = _tick_module(monkeypatch, "WGLink_failed_keeps_cache")
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     _prime_measured_state(module)
     measured = module._document_links()[0]
     assert measured["document_signature_hash"]
@@ -3192,7 +3141,6 @@ def test_a_measurement_that_arrives_stops_the_add_in_asking(monkeypatch) -> None
 
     module, _design, body = _tick_module(monkeypatch, "WGLink_budget_cleared")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _count_measurements(monkeypatch, module)
 
     for index in range(30):
@@ -3292,10 +3240,10 @@ def test_an_unchanged_exact_target_still_completes_its_guarded_operation(
 def test_an_idle_tick_still_costs_the_document_no_measurement(monkeypatch) -> None:
     """The fresh guard measurement belongs to an explicit operation only.
 
-    The duty cycle exists because ``return_state`` evaluates faces and volumes
-    on Fusion's main thread. Nothing here may reintroduce that cost on the
-    four-second timer: with no handoff and no return request pending, a tick
-    measures nothing at all.
+    ``return_state`` evaluates faces and volumes on Fusion's main thread.
+    Nothing here may reintroduce that cost without an explicit cause: with no
+    handoff and no refresh pending, carrying the main-thread work measures
+    nothing at all.
     """
 
     fixture = _guarded_document(monkeypatch, "WGLink_guard_idle")
@@ -3356,9 +3304,6 @@ def test_a_stale_cache_is_published_as_stale_without_measuring(monkeypatch) -> N
     """
 
     module, _design, body = _tick_module(monkeypatch, "WGLink_stale_cache")
-    # Rule the duty cycle out: with it in play the base heartbeat would defer
-    # rather than measure, and this test would pass without saying anything.
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     _prime_measured_state(module)
     first = module._document_links()
     assert first[0]["document_signature_hash"]
@@ -3390,7 +3335,6 @@ def test_only_an_explicit_refresh_measures_and_it_measures_once(monkeypatch) -> 
     fixture = _guarded_document(monkeypatch, "WGLink_explicit_refresh")
     module = fixture.module
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     fixture.body.revisionId = "revision-2"
     calls = _count_measurements(monkeypatch, module)
 
@@ -3422,7 +3366,6 @@ def test_a_geometry_refresh_is_coalesced_to_one_pending_request(monkeypatch) -> 
     fixture = _guarded_document(monkeypatch, "WGLink_refresh_coalescing")
     module = fixture.module
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     fixture.body.revisionId = "revision-2"
     calls = _count_measurements(monkeypatch, module)
 
@@ -3453,9 +3396,6 @@ def test_a_refresh_on_an_unmeasurable_document_is_not_retried_forever(
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_unmeasurable_refresh")
     _prime_measured_state(module)
-    # Rule the refresh throttle out: a request it is merely waiting on is
-    # still outstanding, which is a different thing from one it has spent.
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _count_measurements(monkeypatch, module)
     monkeypatch.setattr(module, "_fresh_geometry_state", lambda: None)
 
@@ -3542,7 +3482,6 @@ def test_neither_a_linked_nor_an_unlinked_design_is_inspected_by_a_tick(
     fixture = _guarded_document(monkeypatch, "WGLink_linked_and_unlinked")
     module = fixture.module
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _count_measurements(monkeypatch, module)
     linked = fixture.app.activeProduct
     unlinked = types.SimpleNamespace(
