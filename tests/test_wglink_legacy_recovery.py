@@ -46,7 +46,7 @@ def _claim(ipc, *, kind="update_link", state="claimed", outcome=None, operation=
 def test_legacy_claim_before_work_reports_interruption(monkeypatch, tmp_path, kind):
     module, ipc, _snapshot = _fixture(monkeypatch, tmp_path)
     claim = _claim(ipc, kind=kind)
-    module._start_without_coordination()
+    module._start_command_driven()
     status = json.loads((ipc / ".fusion-status.json").read_text())
     assert status["diagnostics"]["recentOutcomes"] == [{
         "channel": "returnRequest" if kind == "request_return" else "handoff",
@@ -60,7 +60,7 @@ def test_legacy_mutation_evidence_reports_done(monkeypatch, tmp_path, kind):
     module, ipc, snapshot = _fixture(monkeypatch, tmp_path)
     claim = _claim(ipc, kind=kind)
     snapshot["links"][0].update(operation_id="req-1", export_id="wge_5")
-    module._start_without_coordination()
+    module._start_command_driven()
     status = json.loads((ipc / ".fusion-status.json").read_text())
     assert status["diagnostics"]["recentOutcomes"][0]["outcome"] == "reconciled"
     assert not claim.exists()
@@ -70,7 +70,7 @@ def test_legacy_applying_mark_reports_recovery(monkeypatch, tmp_path):
     module, ipc, snapshot = _fixture(monkeypatch, tmp_path)
     _claim(ipc)
     snapshot["applying_operation"] = {"operation_id": "req-1"}
-    module._start_without_coordination()
+    module._start_command_driven()
     assert module._recent_outcomes[0]["outcome"] == "recoveryRequired"
 
 
@@ -84,7 +84,7 @@ def test_legacy_applying_mark_reports_recovery(monkeypatch, tmp_path):
 def test_legacy_published_outcome_is_used(monkeypatch, tmp_path, kind, outcome, expected):
     module, ipc, _snapshot = _fixture(monkeypatch, tmp_path)
     _claim(ipc, kind=kind, state="outcome", outcome=outcome)
-    module._start_without_coordination()
+    module._start_command_driven()
     status = json.loads((ipc / ".fusion-status.json").read_text())
     assert status["diagnostics"]["recentOutcomes"][0]["outcome"] == expected
     # WG's mutation reader uses lastRequest for refusals.
@@ -98,10 +98,10 @@ def test_legacy_claim_is_kept_when_publication_fails(monkeypatch, tmp_path):
     def failed(*args):
         raise OSError("held status")
     monkeypatch.setattr(module.wglink_status, "write_fusion_status_payload", failed)
-    module._start_without_coordination()
+    module._start_command_driven()
     assert claim.exists()
     monkeypatch.setattr(module.wglink_status, "write_fusion_status_payload", original)
-    module._start_without_coordination()
+    module._start_command_driven()
     assert not claim.exists()
 
 
@@ -114,14 +114,14 @@ def test_repeated_start_does_not_report_legacy_claim_twice(monkeypatch, tmp_path
             raise PermissionError("held claim")
         return original(path, *args, **kwargs)
     monkeypatch.setattr(Path, "unlink", held)
-    module._start_without_coordination()
+    module._start_command_driven()
     first = json.loads((ipc / ".fusion-status.json").read_text())["diagnostics"]["recentOutcomes"]
     module._recent_outcomes.clear()  # a fresh registration has no memory
-    module._start_without_coordination()
+    module._start_command_driven()
     assert json.loads((ipc / ".fusion-status.json").read_text())["diagnostics"]["recentOutcomes"] == first
     assert len(first) == 1 and claim.exists()
     monkeypatch.setattr(Path, "unlink", original)
-    module._start_without_coordination()
+    module._start_command_driven()
     assert not claim.exists()
 
 
@@ -188,7 +188,7 @@ def test_held_legacy_claim_does_not_renew_an_expired_receipt(
 
 def test_no_legacy_journal_does_nothing(monkeypatch, tmp_path):
     module, ipc, _snapshot = _fixture(monkeypatch, tmp_path)
-    module._start_without_coordination()
+    module._start_command_driven()
     assert module._recent_outcomes == []
     assert not (ipc / ".wglink-live-claims").exists()
 
@@ -197,7 +197,7 @@ def test_legacy_unavailable_document_reports_recovery(monkeypatch, tmp_path):
     module, ipc, snapshot = _fixture(monkeypatch, tmp_path)
     claim = _claim(ipc)
     snapshot.update(document_id=None, document_name=None, links=[])
-    module._start_without_coordination()
+    module._start_command_driven()
     assert module._recent_outcomes[0]["outcome"] == "recoveryRequired"
     assert not claim.exists()
 
@@ -222,7 +222,7 @@ def test_malformed_legacy_claim_does_not_hide_valid_entries(monkeypatch, tmp_pat
     claim = _claim(ipc)
     invalid = claim.parent / "bad.json"
     invalid.write_text("{")
-    module._start_without_coordination()
+    module._start_command_driven()
     assert not claim.exists() and invalid.exists()
     assert module._recent_outcomes[0]["outcome"] == "recoveryRequired"
 
@@ -230,7 +230,7 @@ def test_malformed_legacy_claim_does_not_hide_valid_entries(monkeypatch, tmp_pat
 def test_legacy_recovery_batch_fits_the_status_window(monkeypatch, tmp_path):
     module, ipc, _snapshot = _fixture(monkeypatch, tmp_path)
     paths = [_claim(ipc, operation="req-{:02d}".format(index)) for index in range(20)]
-    module._start_without_coordination()
+    module._start_command_driven()
     assert sum(path.exists() for path in paths) == 4
     status = json.loads((ipc / ".fusion-status.json").read_text())
     assert len(status["diagnostics"]["recentOutcomes"]) == 16
@@ -246,18 +246,18 @@ def test_held_completed_claim_keeps_its_published_outcome_after_document_switch(
             raise PermissionError("held claim")
         return original(path, *args, **kwargs)
     monkeypatch.setattr(Path, "unlink", held)
-    module._start_without_coordination()
+    module._start_command_driven()
     snapshot.update(document_id="fusion:doc-b", links=[])
     module._recent_outcomes.clear()
-    module._start_without_coordination()
+    module._start_command_driven()
     assert module._recent_outcomes == [{
         "channel": "handoff", "requestId": "req-1", "outcome": "reconciled",
     }]
     monkeypatch.setattr(Path, "unlink", original)
-    module._start_without_coordination()
+    module._start_command_driven()
     assert claim.exists()  # WG cannot accept a completion for another document.
     snapshot["document_id"] = "fusion:doc-a"
-    module._start_without_coordination()
+    module._start_command_driven()
     assert not claim.exists()
 
 
@@ -266,7 +266,7 @@ def test_legacy_refusals_do_not_overwrite_the_single_readable_result(monkeypatch
     first = _claim(ipc, state="outcome", outcome={"outcome": "refused"}, operation="req-1")
     second = _claim(ipc, state="outcome", outcome={"outcome": "refused"}, operation="req-2")
     _claim(ipc, operation="req-3")
-    module._start_without_coordination()
+    module._start_command_driven()
     assert not first.exists() and second.exists()
     status = json.loads((ipc / ".fusion-status.json").read_text())
     assert status["diagnostics"]["lastRequest"]["correlationId"] == "req-1"

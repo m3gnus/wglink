@@ -2253,12 +2253,19 @@ def _carry_handoff(module) -> str:
     """Apply a WG handoff the way WG's Send to CAD now arrives: as a command.
 
     The production carrier, ``_service_wg_handoff``, runs only for the
-    registration that holds the active IPC lease.
+    registration that holds the active IPC lease. A lease taken here is
+    released again: this add-in's own lease never expires, so a helper that
+    kept it would leave the process-wide owner held for the next test.
     """
 
-    if not module._owns_active_ipc_lease():
+    claimed = not module._owns_active_ipc_lease()
+    if claimed:
         assert module._claim_ipc_lease() and module._activate_ipc_lease()
-    return module._service_wg_handoff()
+    try:
+        return module._service_wg_handoff()
+    finally:
+        if claimed:
+            module._release_ipc_lease()
 
 
 def _carry_refresh(module) -> None:
@@ -4370,7 +4377,7 @@ def _shared_snapshot() -> dict[str, object]:
         "links": [
             {"instance_id": "instance-b", "design_id": "wgd-shared", "export_id": "wge_4"},
         ],
-        "diagnostics": {"watchIntervalSeconds": 4.0},
+        "diagnostics": {},
     }
 
 
@@ -4690,7 +4697,6 @@ def test_the_heartbeat_names_the_request_and_the_attempt_it_last_ran(
     def last_request() -> dict[str, object]:
         module._publish_fusion_status(snapshot)
         status = json.loads((ipc / ".fusion-status.json").read_text())
-        assert status["diagnostics"]["watchIntervalSeconds"] == 4.0
         return status["diagnostics"]["lastRequest"]
 
     _per_request_handoff(ipc, bundles)

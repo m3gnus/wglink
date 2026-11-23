@@ -136,15 +136,15 @@ _installed_source_cache: dict[str, object] | None = None
 _geometry_state_cache: dict[str, object] | None = None
 # At most one pending geometry refresh per add-in instance. A refresh is asked
 # for by something a user or WG did -- startup, a document switch, a finished
-# command -- and is paid for once on the next tick that may run it. The
-# periodic heartbeat never asks: a queue of requests, or a timer that requested
+# command -- and is paid for once by the explicit work that carries it (a
+# command's follow-up, start-up, a WG handoff). The periodic heartbeat never asks: a queue of requests, or a timer that requested
 # its own, would reinstate exactly the four-second main-thread load this
 # design removes.
 _geometry_refresh_pending: dict[str, str | None] | None = None
 # When a document with no usable observation may be asked about again, and
 # when each was last attempted. A request can be spent without answering
-# anything -- the document stopped being nameable between the tick that asked
-# and the tick that would have paid, the measurement threw -- and a request
+# anything -- the document stopped being nameable between the work that asked
+# and the work that would have paid, the measurement threw -- and a request
 # asked once and lost is a document that reports no state for the rest of the
 # session. This is the retry.
 #
@@ -152,7 +152,7 @@ _geometry_refresh_pending: dict[str, str | None] | None = None
 # counter: ``_measure_geometry_state`` swallows every exception and returns
 # empty hashes, so a document that is still loading or regenerating looks
 # exactly like one that can never be measured, spends the allowance in a few
-# fast ticks, and then publishes an empty ``documentSignatureHash`` for ever
+# quick commands, and then publishes an empty ``documentSignatureHash`` for ever
 # however measurable it becomes. A rate costs an unmeasurable document about
 # one attempt a minute and never gives up. A measurement that produces a
 # signature hash clears the entry, and the add-in stops asking entirely.
@@ -183,11 +183,11 @@ if not hasattr(_ipc_owner_runtime, "watch_event_id"):
 # The custom event an expired older owner registered, unregistered by the
 # registration that replaces it.
 _replaced_watch_event_id: str | None = None
-# Set while a WGLink command runs. The heartbeat keeps ticking, but the handler
-# refuses to raise a prompt over a command that is mid-execution.
+# Set while a WGLink command runs. The handoff poll keeps running, but the
+# handler refuses to raise a prompt over a command that is mid-execution.
 _command_busy = False
 # The marker remains on disk when Insert refuses, so remember that refusal for
-# this Fusion session instead of showing the same error every four seconds. A
+# this Fusion session instead of showing the same error on every poll. A
 # later Send carries a new export id and is attempted normally.
 _handoff_attempted_id: str | None = None
 # The WG round trip this add-in last worked on, and which attempt that was,
@@ -197,7 +197,7 @@ _handoff_attempted_id: str | None = None
 _request_trace: dict[str, str] | None = None
 # Whether this session has settled the claims an interrupted one left behind.
 _claims_swept = False
-# Outcomes the per-request trace would overwrite within one tick -- a request
+# Outcomes the per-request trace would overwrite within one pass -- a request
 # dropped as superseded, a leftover claim settled -- kept for the heartbeat's
 # ``diagnostics.recentOutcomes``, newest last. Registration-local: newest 16
 # receipts for up to 30 minutes (the interrupted-request recovery window).
@@ -237,9 +237,9 @@ _activation: dict[str, object] = {
     "settingsKey": ACTIVATION_SETTING,
 }
 # Main-thread time a command asks for after it returns. The event is part of
-# the transfer path, so it is registered whatever the gate says: it carries
-# the pickup check a Send or Solve schedules (M1 transfer contract C6), and,
-# with coordination off, the command's own follow-up -- the geometry refresh
+# the transfer path, so it is registered on every start: it carries the
+# pickup check a Send or Solve schedules (M1 transfer contract C6) and the
+# command's own follow-up -- the geometry refresh
 # it requested, status for WG, and settling a claim start-up could not. Each
 # job carries the cause of the command that scheduled it across the hop
 # (``wglink_activity``).
@@ -333,9 +333,6 @@ SUPPRESSED = "suppressed"  # already reported, no work done -- carry on
 # deleting a file would not help. Say what does.
 _HANDOFF_RETRY_HINT = (
     "The Waveguide Generator add-in will not retry this handoff by itself. Send the model from WG again."
-)
-_RETURN_RETRY_HINT = (
-    "The Waveguide Generator add-in will not retry this request by itself. Ask WG for the model again."
 )
 # How every WG round trip is delivered now: one file per request.
 DELIVERY = "perRequest"
@@ -2312,7 +2309,7 @@ class CommandExecuteHandler(adsk.core.CommandEventHandler):
         progress = None
         # Whether this command got as far as producing a report. A user who
         # cancelled the bundle picker or the detach confirmation changed
-        # nothing, so there is nothing for the next tick to look at.
+        # nothing, so there is nothing for its follow-up to look at.
         ran = False
         # Keep file requests from running over an explicit command.
         exported = False
@@ -2460,8 +2457,8 @@ class CommandExecuteHandler(adsk.core.CommandEventHandler):
             # this command has scheduled its own follow-up.
             _command_busy = False
             # This command may have moved the geometry, and a command the user ran
-            # is an explicit cause. One coalesced refresh, paid for on the next
-            # tick, is how a linked document's published state becomes current
+            # is an explicit cause. One coalesced refresh, paid for by the
+            # command's follow-up, is how a linked document's published state becomes current
             # again without a timer measuring anything. A cancelled command
             # asks for nothing.
             if ran:
@@ -3492,14 +3489,14 @@ def _request_geometry_refresh(reason: str, document_id: str | None) -> None:
 
     The request names the document it was asked for. A slot carrying only a
     reason is serviced against whatever document happens to be active when the
-    tick lands, so asking about a linked document and then switching away paid
+    work that carries it runs, so asking about a linked document and then switching away paid
     for a walk of the document the user moved to -- which is neither what was
     asked for nor something WGLink has any business inspecting.
 
     Coalescing means one slot, not "the first request wins". A pending request
     for a *different* document is replaced: it is about a document nobody is
     asking about any more, and leaving it there would block the live question
-    behind a dead one until a tick dropped it for mismatch -- after which
+    behind a dead one until a later pass dropped it for mismatch -- after which
     nothing would ask again, and the document would never report a state.
     """
 
@@ -3513,8 +3510,8 @@ def _request_geometry_refresh(reason: str, document_id: str | None) -> None:
 def _linked_records_now() -> dict | None:
     """The active document's resolved WGLink records, or ``None`` for no links.
 
-    Stored-attribute reads and inventory resolution -- the same call the tick
-    already makes in :func:`_document_links`, and nothing that evaluates a
+    Stored-attribute reads and inventory resolution -- the same call the
+    heartbeat already makes in :func:`_document_links`, and nothing that evaluates a
     surface. It exists so a refresh can be refused *before* it costs anything.
 
     Raises :class:`LinksNotInspected` when the records cannot be read: that is
@@ -3590,7 +3587,7 @@ def _has_usable_observation(document_id: str) -> bool:
 
     "Worth publishing" means it carries a signature hash. A measurement that
     produced none is an answer in the same sense that silence is: WG cannot
-    publish a return request or an exact-target handoff from it, so the
+    publish an exact-target handoff from it, so the
     document is no better off than if nothing had ever been measured.
     """
 
@@ -3616,7 +3613,7 @@ def _note_active_document(document_id: str | None, *, linked: bool) -> None:
     first survives a request that is spent without answering, and requests are
     spent without answering in more ways than are comfortable: the add-in
     loaded before the user opened a model, a Drawing was active at load, the
-    document stopped being nameable between the tick that asked and the tick
+    document stopped being nameable between the work that asked and the work
     that would have paid, the measurement threw. Every one of those leaves a
     linked document publishing an empty ``documentSignatureHash``, which WG
     cannot act on and no WG-side action can repair. A rule keyed on change
@@ -3625,7 +3622,7 @@ def _note_active_document(document_id: str | None, *, linked: bool) -> None:
     It is not a retry loop either. ``GEOMETRY_REFRESH_RETRY_SECONDS`` is the
     rate at which a document with no observation may be asked about again, so
     one that cannot be measured costs about one attempt a minute rather than
-    one every four seconds -- and, unlike a fixed allowance, never stops being
+    one per command -- and, unlike a fixed allowance, never stops being
     asked about, because a document that is still loading is indistinguishable
     from one that can never be measured and both recover. A measurement that
     yields a hash clears the entry and this stops asking for good. An idle
@@ -3688,17 +3685,17 @@ def _geometry_state(
     evaluates every included face and body on Fusion's main thread, so a
     four-second timer that can reach it is a permanent load on a linked dense
     document however cleverly it is throttled. Change detection made that load
-    rarer; it did not make the tick cache-only, and on a first tick, a document
-    switch or a restart it did not help at all.
+    rarer; it did not make the retired watch tick cache-only, and on a first
+    tick, a document switch or a restart it did not help at all.
 
     ``stale`` publishes the measurement it has rather than nothing, and says so
     through the revision tokens. This is deliberate: the cached token is a real
     measurement of *this* document that is no longer current, and refusing to
-    publish anything would leave WG unable to ask for a model at all -- its
-    return request requires a baseline. Publishing it is safe because the
+    publish anything would leave WG unable to act on the model at all -- an
+    exact-target handoff requires a baseline. Publishing it is safe because the
     guard that matters re-measures: :func:`_require_live_state` forces a
     measurement before any mutation, so a moved model is refused, never
-    overwritten, and that refusal refreshes this cache for the next tick.
+    overwritten, and that refusal refreshes this cache for the next heartbeat.
 
     **There is no age at which a cached observation is withdrawn.** There used
     to be: past ``GEOMETRY_STATE_MAX_AGE_SECONDS`` this returned "cannot tell",
@@ -3844,12 +3841,11 @@ def _document_links(timings: dict[str, float] | None = None) -> list[dict[str, o
     object.
 
     Identity comes from stored attributes and costs nothing, so it is read on
-    every tick. The measured half -- the export fingerprint and the body
+    every heartbeat. The measured half -- the export fingerprint and the body
     fingerprints -- goes through :func:`_geometry_state`, which on this path
     reads the cache and never measures. Called on a timer it measures no
     geometry, but it does resolve every managed link through the Fusion API
-    (STEP2 section 3), which is why no timer calls it while automatic
-    coordination is off.
+    (STEP2 section 3), which is why no timer calls it.
 
     ``timings`` collects the wall clock of each phase in milliseconds, which is
     the only way to say what this costs on a real document without attaching a
@@ -3920,7 +3916,7 @@ def _document_links(timings: dict[str, float] | None = None) -> list[dict[str, o
             parameter_count = 0
         try:
             # Drift is a comparison of stored and live parameter expressions:
-            # a handful of string reads, so it stays on every tick and never
+            # a handful of string reads, so it stays on every heartbeat and never
             # goes stale behind the cache.
             parameter_drift = wglink_core._parameter_drift(design, record)
             drifted_parameters = sorted(
@@ -4057,7 +4053,7 @@ def _fresh_geometry_state() -> dict[str, object] | None:
     the code, with exactly the anchor, that produced the token WG is holding.
     A guard that measured under a different convention would compare two
     honest hashes of two different things and refuse every unchanged document.
-    The measurement it takes also refreshes the cache, so the tick that
+    The measurement it takes also refreshes the cache, so the work that
     services the operation does not leave a stale entry behind it.
     """
 
@@ -4084,7 +4080,7 @@ def _require_live_state(expected_hash: str, changed_message: str) -> None:
     """Refuse an explicit guarded operation unless the live model still matches.
 
     The heartbeat cache is advisory by construction: it exists so an idle
-    document does not pay a geometry evaluation every four seconds, and it
+    document does not pay a geometry evaluation on every heartbeat, and it
     deliberately hands back a token that can be seconds old. Comparing WG's
     expected token against *that* token compares a stale value with itself, so
     a document edited after WG displayed its status passed the one guard whose
@@ -4092,7 +4088,7 @@ def _require_live_state(expected_hash: str, changed_message: str) -> None:
     rebuilt sketches and parameters over it.
 
     An update or a return happens once, at the user's request, so it can pay
-    for one measurement. Idle ticks still cannot, and still do not.
+    for one measurement. An idle heartbeat still cannot, and still does not.
     """
 
     state = _fresh_geometry_state()
@@ -4188,8 +4184,8 @@ def _fusion_snapshot() -> dict[str, object]:
 def _publish_fusion_status(snapshot: dict[str, object] | None = None) -> bool:
     """Best-effort owner presence for WG; every Fusion read stays on this thread.
 
-    Counted on entry, whoever calls it: with automatic coordination off it is
-    reached from start-up or explicit command work, including WG Send to CAD.
+    Counted on entry, whoever calls it: it is reached from start-up or explicit
+    command work, including WG Send to CAD.
     """
 
     wglink_activity.record(wglink_activity.STATUS_PUBLICATION)
@@ -4478,8 +4474,8 @@ def _consume_pending_handoff(snapshot: dict[str, object] | None = None) -> str:
 
     Returns one of ``IDLE``, ``HANDLED`` or ``SUPPRESSED``. A request already
     attempted this session is ``SUPPRESSED``, and that must not read as "this
-    tick is spoken for" -- a return request behind it would
-    then never be looked at again.
+    pass is spoken for" -- work queued behind it would then never be looked
+    at again.
 
     The handoff is claimed before it runs and its claim deleted afterwards,
     whatever the outcome: it runs at most once, under its request id. WG's
@@ -4519,7 +4515,7 @@ def _consume_pending_handoff(snapshot: dict[str, object] | None = None) -> str:
             _execute_open_document(handoff)
             return HANDLED
         # Destination is a live guard, not heartbeat-cached identity. The snapshot
-        # may already be stale if the user switched documents during this tick.
+        # may already be stale if the user switched documents during this pass.
         issue = _insert_handoff_issue(handoff, _active_document_id())
         if issue is not None:
             _handoff_attempted_id = attempt_key
@@ -5081,7 +5077,7 @@ def _handoff_idle() -> bool:
 
 
 class FollowupEventHandler(adsk.core.CustomEventHandler):
-    """Main-thread time a command asked for; registered in both coordination states.
+    """Main-thread time a command asked for; registered on every start.
 
     Declares no cause of its own. Each job carries the cause of the command
     that scheduled it, so anything this handler did outside a job would count
@@ -5154,8 +5150,8 @@ def _service_wg_handoff() -> str:
         try:
             result = _apply_pending_handoff(None)
             if result not in (IDLE, SUPPRESSED):
-                # WG Send owes the same measured status as a native command;
-                # coordination may be off, so no tick will pay for it later.
+                # WG Send owes the same measured status as a native command,
+                # and nothing periodic will pay for it later.
                 _request_geometry_refresh("command", _active_document_id())
             # A duplicate already attempted this session cannot run again.
             # Its terminal receipt was recorded by that attempt.
@@ -5246,7 +5242,7 @@ def _command_finished() -> None:
 
 
 def _after_command() -> None:
-    """What a finished command owes WG and itself when no tick runs.
+    """What a finished command owes WG and itself.
 
     Runs as a follow-up under that command's cause: pay for the geometry
     refresh the command requested, publish status once, and -- only while an
@@ -5578,14 +5574,14 @@ def _build_owner(app: object, ui: object) -> None:
         _load_pending_settings()
         _recover_request()
         _recheck_requests_at_startup()
-        _start_without_coordination()
+        _start_command_driven()
     except Exception:
         _stop_watch(app)
         _delete_owned_ui(ui)
         raise
 
 
-def _start_without_coordination() -> None:
+def _start_command_driven() -> None:
     """Start-up: bounded, then explicit commands and WG handoffs.
 
     What start-up still owes is done here, once: read the

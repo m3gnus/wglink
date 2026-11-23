@@ -172,7 +172,7 @@ def compact_detach(draw: ImageDraw.ImageDraw) -> None:
 
 def compact_source(draw: ImageDraw.ImageDraw) -> None:
     # The only solid disc in the set: at 16 px "a painted face" has to be a
-    # filled shape, because an outline of one is indistinguishable from Audit.
+    # filled shape, because an outline of one reads as an empty ring at that size.
     _bar(draw)
     draw.ellipse(_box(14, 4, 50, 40), fill=ACCENT)
 

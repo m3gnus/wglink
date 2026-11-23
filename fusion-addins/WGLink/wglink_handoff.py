@@ -1,4 +1,8 @@
-"""Read, order and claim explicit WG Insert/Update handoffs and return requests.
+"""Read, order and claim explicit WG Insert/Update handoffs.
+
+The return-request readers remain only so a claim an older session left
+behind can be settled, and because WG's packaged-pair test still loads them;
+the add-in no longer runs WG-initiated return requests.
 
 No export bundles are watched. Fusion mutations belong to WGLink.py on the
 main thread; this module only reads and claims request files.

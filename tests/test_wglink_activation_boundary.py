@@ -686,8 +686,7 @@ def test_the_heartbeat_says_how_the_add_in_is_configured(
         activation = status["diagnostics"]["activation"]
         # Always command-driven; WG reads this record (automaticCoordination
         # False: changes are reported only after a command).
-        assert activation == {"automaticCoordination": False, "setting": "default",
-                              "settingsKey": ACTIVATION, "wgRequestPickup": 1}
+        assert activation == {**COMMAND_DRIVEN, "wgRequestPickup": 1}
         assert "watchIntervalSeconds" not in status["diagnostics"]
         # Start-up is bounded and counted as such, never as between-commands work.
         assert status["diagnostics"]["activity"]["counts"]["status_publication"] == {"startup": 1}

@@ -12,13 +12,13 @@ registrations of one add-in are two Python modules with separate globals, and
 the second deletes the first's panel.
 
     python scripts/dev_sync_wglink.py            # sync, then restart the add-in
-    python scripts/dev_sync_wglink.py --status   # what is installed, and its last tick
+    python scripts/dev_sync_wglink.py --status   # what is installed, and its last status timings
     python scripts/dev_sync_wglink.py --watch    # re-sync whenever a source file changes
 
 After a sync, restart the add-in in Fusion (Utilities -> Add-Ins -> WGLink ->
 Stop, then Run) and read the heartbeat back with ``--status``: it prints the
 ``sourceCommit`` the running add-in reports, which is what proves the restart
-took, and the wall clock of its last watch tick.
+took, and the timings of the status it last published.
 """
 
 from __future__ import annotations
