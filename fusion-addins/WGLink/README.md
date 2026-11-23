@@ -940,7 +940,7 @@ falls back to unadorned buttons.
 
 ## Opening a live cloud document from WG
 
-WG can send an `open_document` command in the existing `.fusion-handoffs`
+The add-in accepts an `open_document` command in the existing `.fusion-handoffs`
 inbox. It uses the shared delivery identity, sequence and claim mechanism;
 `sessionId` binds it to the add-in session whose `openDocument: 1` capability
 WG read. The command runs through the usual main-thread idle gate, activates

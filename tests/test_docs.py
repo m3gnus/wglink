@@ -45,6 +45,8 @@ def test_docs_cite_wgs_current_protocol_path():
                      "fusion-addins/WGLink/README.md"):
         text = (ROOT / rel_path).read_text(encoding="utf-8")
         assert "server/cadlink/wglink_protocol" not in text
+    for rel_path in ("README.md", "docs/WGLINK-DEV-LOOP.md", "docs/WGLINK-GUIDE.md"):
+        assert "R-2" not in (ROOT / rel_path).read_text(encoding="utf-8")
         assert "wglink_watch.py`" not in text or rel_path != "fusion-addins/WGLink/README.md"
 
 

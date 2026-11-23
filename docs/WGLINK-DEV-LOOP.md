@@ -60,8 +60,8 @@ Insert, Update, WG handoffs and return requests require advertised
 require `solveCommandDelivery >= 4`. Test both the older-version refusal and
 Fusion-bound delivery with WG's request consumer off; product version strings are ignored.
 The Waveguide Generator add-in is version 0.3.4; WG's package pin must use the same `addinVersion`.
-WG's R-2 test-loader and provenance
-changes are listed in the implementation guide's packaged-pair reference table.
+The add-in files and symbols WG's tests load, and the
+re-pinning steps, are in the implementation guide's packaged-pair section.
 
 ## Reading file status
 

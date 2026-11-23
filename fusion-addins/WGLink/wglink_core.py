@@ -2630,9 +2630,9 @@ def _repo_root(options: dict[str, Any]) -> Path:
             return candidate.resolve()
     raise WgLinkError(
         "Could not locate scripts/wglink_resample.py. Re-run Waveguide Generator's "
-        "platform installer, which installs the add-in with it. In a developer checkout, "
-        "run scripts/dev_sync_wglink.py over that install, or set HORNLAB_FUSION_ADDIN_REPO "
-        "to the checkout."
+        "platform installer; it installs the resampler with the add-in. In a developer "
+        "checkout, run scripts/dev_sync_wglink.py over that install afterwards, or set "
+        "HORNLAB_FUSION_ADDIN_REPO to the checkout."
     )
 
 

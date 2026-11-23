@@ -94,7 +94,8 @@ def requests_not_taken_at_startup_message(count: int) -> str:
 def _read_capabilities(ipc_folder: Path | None) -> Any:
     """WG's capability file as parsed JSON, unchecked; None when missing or unreadable.
 
-    The one place the add-in reads ``wg-capabilities.json``.
+    The one place the add-in interprets ``wg-capabilities.json`` (the in-Fusion
+    developer scenarios in ``wglink_dev_tests`` copy the file raw on purpose).
     """
 
     if ipc_folder is None:
