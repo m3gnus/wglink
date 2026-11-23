@@ -7,9 +7,9 @@ import ntpath
 from pathlib import Path
 
 if __package__:
-    from .wglink_bundle import WgLinkError, read_bundle
+    from .wglink_bundle import WgLinkError, _validate_manifest, read_bundle
 else:
-    from wglink_bundle import WgLinkError, read_bundle
+    from wglink_bundle import WgLinkError, _validate_manifest, read_bundle
 
 LATEST_SUFFIX = ".latest.json"
 LOCATOR_KEYS = frozenset({
@@ -34,11 +34,15 @@ def _unique_keys(pairs):
     return result
 
 
-def latest_bundle(folder: Path, design_id: str):
+def latest_bundle(folder: Path, design_id: str, *, verify: bool = True):
     """Return (path, validated bundle), or None only when no locator exists.
 
     The normal bundle reader verifies checksums and rejects symlinked contents.
     Its JSON remains usable after releasing any owned extraction.
+
+    ``verify=False`` is for listing (the Insert dialog): the same locator and
+    identity checks against the bundle's manifest alone, hashing nothing, and
+    ``(path, None)``. Whatever then reads the chosen bundle verifies it.
     """
 
     if not _basename(design_id):
@@ -70,13 +74,24 @@ def latest_bundle(folder: Path, design_id: str):
         path = folder / name
         if path.is_symlink() or path.resolve().parent != folder.resolve() or not path.is_dir():
             raise ValueError("bundlePath is missing, outside the folder, or a symlink")
-        bundle = read_bundle(path)
-        bundle.close()
-        manifest_bundle = bundle.manifest.get("bundle")
+        if verify:
+            bundle = read_bundle(path)
+            bundle.close()
+            manifest, identity = bundle.manifest, bundle.identity
+        else:
+            bundle = None
+            manifest_path = path / "wglink.json"
+            if manifest_path.is_symlink():
+                raise ValueError("the bundle manifest is a symlink")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict):
+                raise ValueError("the bundle manifest is not an object")
+            identity = _validate_manifest(manifest)
+        manifest_bundle = manifest.get("bundle")
         if (
-            bundle.identity.design_id != design_id
-            or bundle.identity.export_id != payload["exportId"]
-            or bundle.identity.export_sequence != payload["sequence"]
+            identity.design_id != design_id
+            or identity.export_id != payload["exportId"]
+            or identity.export_sequence != payload["sequence"]
             or not isinstance(manifest_bundle, dict)
             or manifest_bundle.get("id") != payload["bundleId"]
         ):

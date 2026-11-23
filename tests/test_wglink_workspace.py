@@ -238,3 +238,29 @@ def test_discovery_offers_latest_per_design_and_legacy_bundles(tmp_path):
     assert {item.path for item in found} == {b, legacy}
     locator.write_text("invalid json")
     assert [item.path for item in ws.discover_bundles(environ={ws.DATA_DIR_ENV: str(data)})] == [legacy]
+
+
+def test_listing_latest_exports_reads_manifests_and_hashes_nothing(tmp_path, monkeypatch):
+    """B5a: the Insert list checks each locator against its manifest; the insert verifies."""
+
+    import wglink_bundle
+    import wglink_locator
+    from test_wglink_core import _latest_exports
+
+    a, b, locator, payload = _latest_exports(tmp_path / "project" / "wglink")
+    data = _wg_data_dir(tmp_path, a.parent.parent)
+    real_sha = wglink_bundle._sha256
+    monkeypatch.setattr(wglink_bundle, "_sha256", lambda *_a: pytest.fail("listing hashed a bundle"))
+    assert [item.path for item in ws.discover_bundles(environ={ws.DATA_DIR_ENV: str(data)})] == [b]
+
+    payload["sequence"] = 9  # a locator that does not match its bundle's manifest is still left out
+    locator.write_text(json.dumps(payload))
+    assert ws.discover_bundles(environ={ws.DATA_DIR_ENV: str(data)}) == []
+
+    payload["sequence"] = 5
+    locator.write_text(json.dumps(payload))
+    (b / "waveguide.step").write_text("corrupt")  # listed; reading it to insert refuses
+    monkeypatch.setattr(wglink_bundle, "_sha256", real_sha)
+    assert [item.path for item in ws.discover_bundles(environ={ws.DATA_DIR_ENV: str(data)})] == [b]
+    with pytest.raises(wglink_bundle.WgLinkError):
+        wglink_locator.latest_bundle(b.parent, "wgd_swap")

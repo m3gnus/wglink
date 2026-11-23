@@ -303,7 +303,8 @@ def discover_bundles(**kwargs: Any) -> list[DiscoveredBundle]:
         if candidate.name.endswith(wglink_locator.LATEST_SUFFIX):
             design_id = candidate.name[:-len(wglink_locator.LATEST_SUFFIX)]
             try:
-                latest = wglink_locator.latest_bundle(folder, design_id)
+                # Listing only: the bundle a user picks is verified when it is read.
+                latest = wglink_locator.latest_bundle(folder, design_id, verify=False)
             except wglink_locator.WgLinkError:
                 continue
             if latest is not None:
