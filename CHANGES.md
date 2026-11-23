@@ -16,6 +16,9 @@
 - A model from a newer Waveguide Generator, or one needing a feature this add-in lacks, now says so and
   says to close Fusion while Waveguide Generator runs so it can update the add-in, instead of the generic
   "could not insert" message.
+- As in 0.3.2, Sources & Mesh… shows size-zone paint that the saved settings do
+  not hold (for example on a body copied in from another document) as a
+  "Recovered" zone to keep or remove, and Send names the body that carries it.
 
 ## 0.3.4 — 2026-11-03
 
