@@ -124,6 +124,8 @@ _STEP_BODY = re.compile(
     r"\b(?:MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS|SHELL_BASED_SURFACE_MODEL)\s*\(",
     re.I,
 )
+# A STEP string ('' escapes a quote) or a /* */ comment, matched in one pass.
+_STEP_STRING_OR_COMMENT = re.compile(r"'(?:[^']|'')*'|/\*.*?\*/", re.S)
 
 
 def _adapter_version() -> str:
@@ -3991,8 +3993,11 @@ def _step_text(value: str | bytes | os.PathLike[str]) -> str:
 def count_step_bodies(value: str | bytes | os.PathLike[str]) -> int:
     """Count the two top-level STEP body entities emitted by Fusion."""
 
-    text = re.sub(r"/\*.*?\*/", "", _step_text(value), flags=re.S)
-    text = re.sub(r"'(?:''|[^'])*'", "''", text)
+    # One pass, as the mesher's step_text does: whichever of a string or a
+    # comment starts first wins, so a body named "a /* b */" hides nothing and
+    # a quote inside a comment opens no string.
+    text = _STEP_STRING_OR_COMMENT.sub(
+        lambda match: "''" if match.group(0).startswith("'") else " ", _step_text(value))
     return len(_STEP_BODY.findall(text))
 
 

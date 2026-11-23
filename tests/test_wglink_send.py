@@ -915,6 +915,18 @@ def test_a_solid_with_an_internal_void_counts_as_one_body(send_module):
     ) == 1
 
 
+def test_a_body_name_holding_comment_marks_hides_no_body(send_module):
+    """Strings and comments are read in one pass: a name with /* */ is just a name."""
+
+    text = (
+        "#1=MANIFOLD_SOLID_BREP('Horn /* front',#9);\n"
+        "#2=MANIFOLD_SOLID_BREP('back */ part',#9);\n"
+        "/* MANIFOLD_SOLID_BREP('in a comment', #9); 'unbalanced */\n"
+        "#3=SHELL_BASED_SURFACE_MODEL('',(#9));\n"
+    )
+    assert send_module.count_step_bodies(text) == 3
+
+
 def test_adjacent_painted_faces_form_one_component(send_module):
     shared = object()
     faces = [face("LF", edges=[shared]), face("LF", edges=[shared])]
