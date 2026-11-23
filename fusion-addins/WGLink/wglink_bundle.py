@@ -1103,7 +1103,7 @@ def parameter_slug(bundle: Bundle) -> str:
     """Return the one parameter namespace owned by this link.
 
     ``throat_dia`` is part of the interface contract in every supported solid
-    build.  Deriving the namespace here keeps Audit from growing its own guess
+    build.  Deriving the namespace here keeps readers from growing their own guess
     about which document-global ``wg_*`` parameters belong to the link.
     """
 

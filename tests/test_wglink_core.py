@@ -455,56 +455,6 @@ def test_create_wrapper_ground_to_parent_refusal_is_a_loud_warning(core):
     assert "Unground From Parent" in warnings[0]
 
 
-@pytest.mark.parametrize("grounded", [False, True])
-def test_audit_reports_ground_to_parent_without_mutating_it(core, monkeypatch, grounded):
-    class Occurrence:
-        objectType = "adsk::fusion::Occurrence"
-
-        def __init__(self, value):
-            self._value = value
-            self.writes = 0
-
-        @property
-        def isGroundToParent(self):
-            return self._value
-
-        @isGroundToParent.setter
-        def isGroundToParent(self, value):
-            self.writes += 1
-            self._value = value
-
-    occurrence = Occurrence(grounded)
-    design = types.SimpleNamespace(findEntityByToken=lambda _token: [occurrence])
-    record = {
-        "instance_id": "instance-1",
-        "payload": {
-            "bundle_path": "",
-            "occurrence_token": "occurrence-1",
-            "wrapper": "occurrence",
-        },
-        "body": None,
-    }
-    monkeypatch.setattr(core, "_design", lambda _app: design)
-    monkeypatch.setattr(core, "_resolve_link", lambda *_args, **_kwargs: record)
-    monkeypatch.setattr(core, "_feature_health", lambda _design: ([], []))
-    monkeypatch.setattr(
-        core, "_link_frame_report", lambda *_args: {"verdict": "in_frame"}
-    )
-    monkeypatch.setattr(core, "_local_body_state", lambda _record: "unchanged")
-    monkeypatch.setattr(core, "_parameter_drift", lambda *_args: [])
-
-    report = core.audit(object())
-
-    assert report["ground_to_parent"] is grounded
-    assert occurrence.writes == 0
-    remedy = [
-        warning
-        for warning in report["warnings"]
-        if "Unground From Parent" in warning
-    ]
-    assert bool(remedy) is grounded
-
-
 def test_link_frame_verdict_accepts_component_local_throat_within_tolerance(core):
     verdict = core.link_frame_verdict(
         [0.004, 79.994],
@@ -947,7 +897,8 @@ def test_update_refuses_when_design_is_not_discoverable_in_the_wg_workspace(
 
     message = str(refusal.value)
     assert "could not be found in the current WG workspace" in message
-    assert "headless wglink_core.relink API" in message
+    assert "send this design to CAD from WG again" in message
+    assert "relink" not in message
 
 
 # Measured on 2026-09-06 from design "260308Tritonia-M". The user had changed
@@ -1069,70 +1020,6 @@ def test_a_link_name_refuses_control_characters_and_absurd_length(core):
     assert str(core.LINK_NAME_LIMIT) in str(long.value)
 
 
-def test_display_name_prefers_the_users_label_and_falls_back_to_wgs(core):
-    named = {"link_name": "Left waveguide", "design_name": "260308Tritonia-M"}
-    assert core.link_display_name(named) == "Left waveguide"
-
-    # A link inserted before the field existed carries no link_name at all,
-    # and must read exactly as it always did.
-    assert core.link_display_name({"design_name": "260308Tritonia-M"}) == "260308Tritonia-M"
-    assert core.link_display_name({"link_name": "", "design_name": "asro68"}) == "asro68"
-    assert core.link_display_name({}) == ""
-    assert core.link_display_name(None) == ""
-
-
-def test_setting_a_link_name_touches_the_label_and_nothing_else(core, monkeypatch):
-    payload = {
-        "design_name": "260308Tritonia-M",
-        "design_id": "wgd_one",
-        "lineage_id": "wgl_one",
-        "parameter_prefix": "wg_260308tritonia_m_",
-        "slug": "260308tritonia_m",
-        "bundle_path": "/w/260308Tritonia-M.wglink",
-    }
-    record = {"instance_id": "wgi_one", "payload": payload}
-    written: list[dict[str, str]] = []
-    monkeypatch.setattr(core, "_design", lambda _app: object())
-    monkeypatch.setattr(core, "_resolve_link", lambda *_args, **_kwargs: record)
-    monkeypatch.setattr(
-        core,
-        "_update_payload_attributes",
-        lambda _design, _instance, updates: written.append(dict(updates)),
-    )
-
-    report = core.set_link_name(object(), "  Left waveguide ")
-
-    # The one attribute a rename may write. The namespace, the ids and the
-    # bundle path are what an already-linked document depends on.
-    assert written == [{"link_name": "Left waveguide"}]
-    assert report["link_name"] == "Left waveguide"
-    assert report["display_name"] == "Left waveguide"
-    assert report["design_name"] == "260308Tritonia-M"
-    assert report["parameter_prefix"] == "wg_260308tritonia_m_"
-    assert payload["parameter_prefix"] == "wg_260308tritonia_m_"
-    assert payload["design_id"] == "wgd_one"
-
-
-def test_clearing_a_link_name_returns_the_wg_design_name(core, monkeypatch):
-    record = {
-        "instance_id": "wgi_one",
-        "payload": {"design_name": "asro68", "link_name": "Old label"},
-    }
-    written: list[dict[str, str]] = []
-    monkeypatch.setattr(core, "_design", lambda _app: object())
-    monkeypatch.setattr(core, "_resolve_link", lambda *_args, **_kwargs: record)
-    monkeypatch.setattr(
-        core,
-        "_update_payload_attributes",
-        lambda _design, _instance, updates: written.append(dict(updates)),
-    )
-
-    report = core.set_link_name(object(), "")
-
-    assert written == [{"link_name": ""}]
-    assert report["display_name"] == "asro68"
-
-
 def test_a_link_name_survives_update_because_the_refresh_never_names_it(core):
     # Update merges its refresh into the stored payload, so a key it does not
     # write is preserved. Guard the property rather than the spelling.
@@ -1141,7 +1028,6 @@ def test_a_link_name_survives_update_because_the_refresh_never_names_it(core):
     assert "link_name" not in refresh
     stored.update(refresh)
     assert stored["link_name"] == "Left waveguide"
-    assert core.link_display_name(stored) == "Left waveguide"
 
 
 def test_the_link_name_is_a_recognised_payload_attribute(core):
@@ -1593,10 +1479,9 @@ def test_a_helper_fusion_refuses_to_hide_is_named_loudly_by_the_insertion(
 # the browser forever: the user selected one and simulated it instead of the
 # waveguide, so he solved the wrong geometry. Send refuses such a document by
 # name but publishes without editing it, so Update -- which already mutates
-# the design -- is the entry point that repairs it, and Audit is the read-only
-# one that names it.
+# the design -- is the entry point that repairs it.
 #
-# These tests drive the real update() and the real audit(). The helper bodies
+# These tests drive the real update(). The helper bodies
 # hold their light bulbs as real state behind a property, so every assertion
 # lands on the body object and not on a report that could lie about it.
 # --------------------------------------------------------------------------
@@ -1840,63 +1725,6 @@ def test_update_says_nothing_about_helpers_that_are_already_hidden(
     assert (shell.isVisible, patch.isVisible) == (False, False)
     assert report["helpers"] == {"hidden": [], "still_visible": []}
     assert not [line for line in report["warnings"] if "LOUD: " in line]
-
-
-def _drive_audit(core, monkeypatch, record):
-    """Run the real audit() over one resolved link record."""
-
-    design = types.SimpleNamespace(findEntityByToken=lambda _token: [])
-    for name, replacement in {
-        "_design": lambda _app: design,
-        "_resolve_link": lambda *_a, **_k: record,
-        "_feature_health": lambda _design: ([], []),
-        "_link_frame_report": lambda *_a: {"verdict": "in_frame"},
-        "_local_body_state": lambda _record: "unchanged",
-        "_parameter_drift": lambda *_a: [],
-        "_ground_to_parent": lambda *_a: False,
-    }.items():
-        monkeypatch.setattr(core, name, replacement)
-    return core.audit(object())
-
-
-def test_audit_names_a_visible_helper_body_and_changes_nothing(core, monkeypatch):
-    """Audit must report, never refuse -- and here, never mutate either.
-
-    Audit is how a user finds out which of their existing documents carries
-    the shell, so it has to name it; it is also the read-only entry point, so
-    the light bulbs must read exactly as they did before it ran.
-    """
-
-    record, final, shell, patch = _managed_link_record(core)
-
-    report = _drive_audit(core, monkeypatch, record)
-
-    assert (shell.isVisible, patch.isVisible, final.isVisible) == (True, True, True)
-    assert "helpers" not in report
-
-    named = [
-        warning
-        for warning in report["warnings"]
-        if "helper bodies are still visible" in warning
-    ]
-    assert len(named) == 1
-    assert repr(core.BODY_NAMES["stitched_waveguide"]) in named[0]
-    assert repr(core.BODY_NAMES["throat_patch"]) in named[0]
-    assert "Run Update" in named[0]
-    assert "hiding a folder that contains them will not work" in named[0]
-
-
-def test_audit_is_silent_when_every_helper_is_already_hidden(core, monkeypatch):
-    record, _final, shell, patch = _managed_link_record(core, visible=False)
-
-    report = _drive_audit(core, monkeypatch, record)
-
-    assert (shell.isVisible, patch.isVisible) == (False, False)
-    assert not [
-        warning
-        for warning in report["warnings"]
-        if "still visible" in warning
-    ]
 
 
 # --------------------------------------------------------------------------

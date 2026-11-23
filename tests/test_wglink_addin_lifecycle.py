@@ -1603,9 +1603,9 @@ def test_a_second_registration_adopts_the_panel_instead_of_rebuilding_it(
         "detach",
     ]
     assert first.PROMOTED_COMMANDS == ("source", "solve", "requests")
-    assert {"audit", "relink"} <= set(first.wglink_core.__all__)
+    assert set(first.wglink_core.__all__) == {"WgLinkError", "detach", "insert", "update"}
     # Three promoted commands plus Advanced, whose five entries are the complete
-    # maintenance UI. Audit and Relink remain head-less APIs only.
+    # maintenance UI.
     assert panel.controls.count == 4
     manage = panel.controls.itemById(first.MANAGE_DROPDOWN_ID)
     assert manage is not None
@@ -3868,14 +3868,13 @@ def test_a_blocked_delivery_does_not_starve_heartbeat_scheduling(
         module._release_ipc_lease()
 
 
-def test_document_links_report_an_intact_body_as_audit_does(monkeypatch) -> None:
-    """The heartbeat and Audit read one inventory, so they cannot disagree.
+def test_document_links_report_an_intact_body_as_update_resolves_it(monkeypatch) -> None:
+    """The heartbeat and Update's resolver read one inventory, so they cannot disagree.
 
     Measured on an ordinary inserted model: the heartbeat obtained raw
     ``_link_records``, which resolve no geometry, so every intact managed body
     was published to WG as ``missing`` with no fingerprint beside it while
-    Audit -- going through ``_resolve_link`` -- called the same link
-    unmodified.
+    ``_resolve_link`` called the same link unmodified.
     """
 
     panels = _Panels()

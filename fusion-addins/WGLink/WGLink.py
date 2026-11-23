@@ -3480,7 +3480,7 @@ def _measure_geometry_state(app: object, records: dict) -> dict[str, object]:
     for instance_id, record in records.items():
         try:
             if record.get("managed_object_clash"):
-                # Audit refuses a duplicated instance id outright. The advisory
+                # Update refuses a duplicated instance id outright. The advisory
                 # heartbeat says it cannot tell rather than picking one of them
                 # and publishing that body's fingerprint as the link's.
                 local_body_state = "unknown"
@@ -3953,7 +3953,7 @@ def _document_links(timings: dict[str, float] | None = None) -> list[dict[str, o
     try:
         # The resolved inventory, not the raw attribute grouping: a record from
         # `_link_records` alone carries no managed body, so the heartbeat used
-        # to publish `missing` and no fingerprint for links Audit reports as
+        # to publish `missing` and no fingerprint for links Update sees as
         # intact.
         records = wglink_core._resolved_link_records(design)
     except Exception as exc:  # noqa: BLE001 - unreadable is "not inspected", never "no links"

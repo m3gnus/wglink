@@ -79,8 +79,8 @@ WG**, plus **Show Panel**. **Advanced** contains **Send to WG**, **Declare
 Body…**, **Insert**, **Update**, and **Detach**.
 Pressing WG’s **Send to CAD** is the command: the add-in applies that request
 when Fusion is idle, without another click. The dropdown is maintenance,
-authoring-remedy, and recovery UI rather than the normal workflow. Audit and
-Relink remain full head-less APIs but are not panel commands.
+authoring-remedy, and recovery UI rather than the normal workflow. The former
+head-less Audit, Relink and link-rename calls are retired.
 
 - **Sources & Mesh…** saves driver faces, mesh sizes and size zones in the
   Fusion document. Reopening restores the values and face selections. Fixed
@@ -164,13 +164,11 @@ Relink remain full head-less APIs but are not panel commands.
   With no locator, the legacy stored-path behavior remains: if that path is
   missing, Update searches WG's current workspace for the same design id and
   selects its highest export sequence. A successful Update records the actual
-  applied bundle path, including on a no-op after migration. A manually moved bundle outside the workspace can still be
-  selected through the head-less `wglink_core.relink` API.
-- The head-less **`audit` API** reports bundle/link state, pushed-parameter
-  drift, source tag state, feature health, the measured link-frame offset, and
-  evidence that the managed body is unmodified, modified, missing, or unknown.
-  The add-in continuously publishes the same document/link inventory to WG in
-  `.fusion-status.json`, so Audit has no panel command. Each live link also
+  applied bundle path, including on a no-op after migration. A bundle moved
+  outside the workspace is not followed: move it back into WG's CAD exchange
+  folder, or send the design to CAD from WG again, then run Update.
+- The add-in continuously publishes the document/link inventory to WG in
+  `.fusion-status.json`, including pushed-parameter drift. Each live link also
   publishes the exact body entity tokens, assembly-transform hash, source ids,
   and drive-channel ids that its next validated return would use. Those fields
   are optional: if Fusion cannot resolve a stable entity token, strict
@@ -192,9 +190,6 @@ Relink remain full head-less APIs but are not panel commands.
   With multiple visible bodies, undeclared surfaces refuse the export and this
   command is the in-product remedy. Hidden and explicitly excluded bodies are intentionally left out
   and recorded as information, not as degraded export evidence.
-- The head-less **`relink` API** records a manually moved or renamed bundle
-  path outside the current WG workspace. The design id must match unless the
-  caller explicitly forces the operation.
 - **Detach** removes Waveguide Generator link data only (stored in `WGLink` attributes). Bodies, sketches, features, and
   appearances remain in the document. The panel command requires confirmation:
   identity removal is permanent, and inserting a fresh WG copy is the only way
@@ -803,8 +798,8 @@ the three assumptions the model breaks. It never refuses.
 
 Insert remembers the last bundle folder. When a document has several managed
 links, Update and Detach show a **Managed link** dropdown listing them by design
-name; a single-link document is not asked. Head-less Audit and Relink callers
-choose with `options['instance_id']`. Send instead exposes an anchor choice only
+name; a single-link document is not asked. Head-less callers choose with
+`options['instance_id']`. Send instead exposes an anchor choice only
 when its selected scope contains several linked instances.
 
 ## Update atomicity and recovery
@@ -824,25 +819,25 @@ written after every ring.
 The frame guard is deliberately component-local. Moving the whole wrapper
 component moves its body and managed datums together, is a legitimate assembly
 placement, and still passes. The guard only detects a body moved relative to
-those datums. The head-less Audit API never refuses: it reports the offset and
-marks the local body state `modified` when the invariant fails.
+those datums.
 
 That is the strongest honest boundary Fusion exposes; it is not a database
 transaction. If a rebuild fails after mutation begins, use **Undo** to recover
 the document. Do not continue modelling on a partially failed rebuild.
 
-## What the head-less Audit API can and cannot prove
+## What the published link evidence can and cannot prove
 
-Audit is evidence, not a freshness authority. CAD cannot author WG freshness.
+The link evidence the add-in publishes in `.fusion-status.json` is evidence,
+not a freshness authority. CAD cannot author WG freshness.
 It can observe a missing or changed body, parameter drift, the geometric source
 tag, and unhealthy timeline features. Parameter drift is measured numerically,
 not textually: Fusion does not re-emit a parsed expression bit-for-bit, so two
 spellings of one length within `EXPRESSION_REL_TOLERANCE` (1e-9 relative,
 1e-9 mm absolute) are the same value. That band is far below the finest change
 a user can enter, and far above the float round-trip it exists to absorb. Fusion has no face-to-feature reverse
-index, so Audit cannot enumerate every direct B-rep reference and cannot detect
-a reference that silently rebound to the wrong face. A green Audit therefore
-does not prove semantic reference correctness. Direct face/edge references are
+index, so the add-in cannot enumerate every direct B-rep reference and cannot
+detect a reference that silently rebound to the wrong face. Clean evidence
+therefore does not prove semantic reference correctness. Direct face/edge references are
 unsupported where a stable interface sketch or datum can be used instead.
 
 The source-role appearance is reasserted geometrically after every Update.

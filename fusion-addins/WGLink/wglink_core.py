@@ -189,19 +189,6 @@ def normalize_link_name(value: object) -> str:
     return text
 
 
-def link_display_name(payload: Mapping[str, Any]) -> str:
-    """What a human should be shown for one link: their label, else WG's name.
-
-    An empty or absent ``link_name`` is the pre-existing behaviour, so every
-    link inserted before this field existed keeps reading exactly as it did.
-    """
-
-    if not isinstance(payload, Mapping):
-        return ""
-    chosen = str(payload.get("link_name") or "").strip()
-    return chosen or str(payload.get("design_name") or "").strip()
-
-
 def _read_owned_bundle(path: str | os.PathLike[str]) -> object:
     """Load validated JSON, then release any owned zip extraction immediately."""
 
@@ -666,8 +653,7 @@ def _visible_helper_bodies(record: Mapping[str, Any]) -> list[object]:
     The universe is the one ``wglink_return.plan_export_scope`` refuses on: a
     B-rep body WGLink manages whose role is not one of ``MANAGED_BODY_ROLES``,
     which is to say a ``cut_tool`` -- the stitched shell, the throat patch and
-    the loft surface. One rule, so a body Send names is a body Update can hide
-    and Audit can report.
+    the loft surface. One rule, so a body Send names is a body Update can hide.
     """
 
     return [
@@ -866,8 +852,8 @@ def _attach_managed_objects(
     ``missing`` and published no fingerprint beside it.
 
     Returns the clashing entities when one instance id covers several managed
-    objects, so a caller that must refuse an ambiguous document (Audit,
-    Update) still can, while a caller that must survive one bad link can
+    objects, so a caller that must refuse an ambiguous document (Update)
+    still can, while a caller that must survive one bad link can
     degrade that link alone.
     """
 
@@ -905,7 +891,7 @@ def _resolved_link_records(design: adsk.fusion.Design) -> dict[str, dict[str, An
 
     The one inventory a reader should ask for. ``_link_records`` underneath it
     is the raw attribute grouping, and a reader that stops there sees no body
-    on any link -- which is not the same document Audit sees.
+    on any link -- which is not the same document Update sees.
 
     Unlike ``_resolve_link`` this refuses nothing: a duplicated instance id is
     reported as ``managed_object_clash`` on that record and leaves the rest of
@@ -947,9 +933,9 @@ def _resolve_link(
         requested = str(requested)
         if requested not in records:
             raise WgLinkError(
-                f"Waveguide Generator instance {requested!r} was not found. Choose an instance "
-                "id published in .fusion-status.json or returned by the headless "
-                "wglink_core.audit API."
+                f"Waveguide Generator instance {requested!r} was not found in this document. "
+                "Choose the link from Update's Managed link list, or pass an instance id "
+                "that .fusion-status.json lists for this document."
             )
         record = records[requested]
     elif len(records) == 1:
@@ -2546,7 +2532,7 @@ def _link_frame_report(design: object, record: dict[str, Any]) -> dict[str, obje
         )
         report["vertical_offset_parameter"] = parameter_name
         return report
-    except Exception as exc:  # noqa: BLE001 - Audit must report, never refuse
+    except Exception as exc:  # noqa: BLE001 - the frame report is evidence, never a refusal
         return {
             "verdict": "unknown",
             "expected_center_mm": [0.0, None],
@@ -3851,38 +3837,6 @@ def insert(
         raise WgLinkError(f"Fusion refused Insert from the Waveguide Generator add-in: {exc}.{remedy}") from exc
 
 
-def _relink_record(
-    design: object,
-    record: dict[str, Any],
-    path: Path,
-    bundle: object,
-    *,
-    force: bool,
-) -> dict[str, Any]:
-    """Rewrite one record's bundle path after applying Relink's identity guard."""
-
-    stored_design = record["payload"].get("design_id")
-    if stored_design != bundle.identity.design_id and not force:
-        raise WgLinkError(
-            f"Relink requires design.id {stored_design!r}, but the selected bundle is "
-            f"{bundle.identity.design_id!r}. Select this design's moved bundle, or "
-            "pass force=True only if intentionally repointing the link."
-        )
-    resolved = str(path.resolve())
-    _update_payload_attributes(
-        design,
-        record["instance_id"],
-        {"bundle_path": resolved},
-    )
-    return {
-        "instance_id": record["instance_id"],
-        "bundle_path": resolved,
-        "design_id": bundle.identity.design_id,
-        "forced": bool(force and stored_design != bundle.identity.design_id),
-        "warnings": [],
-    }
-
-
 def _bundle_for_update(
     design: object,
     record: dict[str, Any],
@@ -3948,8 +3902,8 @@ def _bundle_for_update(
     missing = f" (last recorded as {path})" if path is not None else ""
     raise WgLinkError(
         f"The linked bundle could not be found in the current WG workspace{missing}. "
-        "If the bundle was moved manually, re-point it with the headless "
-        "wglink_core.relink API, then run Update again."
+        "If it was moved, move it back into WG's CAD exchange folder (or choose that "
+        "folder in WG), or send this design to CAD from WG again, then run Update again."
     )
 
 
@@ -4070,14 +4024,15 @@ def update(
             "Waveguide Generator export identity is corrupt: stored sequence "
             f"{state.stored_sequence} names export {state.stored_export_id!r}, but "
             f"the selected bundle names {state.bundle_export_id!r}. One sequence "
-            "must identify one export; use the headless wglink_core.relink API "
-            "for the correct bundle, or re-export from WG."
+            "must identify one export. Send this design to CAD from WG again, then "
+            "run Update."
         )
     if state.verdict in {"different_design", "different_lineage", "older_export"} and not opts.get("force"):
         remedy = (
-            "Choose the bundle exported from this design or use the headless "
-            "wglink_core.relink API; pass force=True only after confirming the "
-            "replacement."
+            "Update follows the newest model WG sent for this design. Send this "
+            "design to CAD from WG again, or Insert the other model as a separate "
+            "copy; a head-less caller may pass force=True only after confirming "
+            "the replacement."
         )
         raise WgLinkError(f"The Waveguide Generator add-in refuses {state.verdict}: {remedy}")
     no_op = state.verdict == "same_export" and not opts.get("force")
@@ -4428,219 +4383,6 @@ def _observed_parameters(design: object, record: dict[str, Any]) -> list[dict[st
     return observed
 
 
-def _ground_to_parent(design: object, record: dict[str, Any]) -> bool:
-    if record.get("payload", {}).get("wrapper") == "root":
-        return False
-    token = record.get("payload", {}).get("occurrence_token", "")
-    occurrences = [
-        entity
-        for entity in _find_by_token(design, token)
-        if _kind(entity) == "Occurrence"
-    ]
-    if not occurrences:
-        component = _component_for_record(design, record)
-        for occurrence in _items(getattr(design.rootComponent, "allOccurrences", None)):
-            try:
-                if occurrence.component == component:
-                    occurrences.append(occurrence)
-            except Exception:  # noqa: BLE001
-                continue
-    if len(occurrences) == 1:
-        try:
-            return bool(occurrences[0].isGroundToParent)
-        except Exception:  # noqa: BLE001 - Audit evidence must remain best-effort
-            return False
-    return False
-
-
-def audit(
-    app: adsk.core.Application,
-    options: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Report observable link evidence without claiming reference correctness."""
-
-    opts = _options(options)
-    design = _design(app)
-    record = _resolve_link(design, opts, allow_missing_body=True)
-    payload = record["payload"]
-    body = record.get("body")
-    warnings: list[str] = []
-    stored_path = payload.get("bundle_path")
-    state: str
-    bundle = None
-    if not stored_path:
-        state = "missing_bundle_path"
-        warnings.append(
-            "The bundle path is missing. Update will search the current WG workspace "
-            "by design identity."
-        )
-    elif not Path(stored_path).expanduser().exists():
-        state = "missing_bundle"
-        warnings.append(
-            f"The bundle path no longer exists: {stored_path}. Update will search "
-            "the current WG workspace by design identity."
-        )
-    else:
-        bundle = _read_owned_bundle(Path(stored_path).expanduser())
-        state = link_state(payload, bundle).verdict
-
-    health, skipped = _feature_health(design)
-    unhealthy = [row for row in health if row.get("health") != "Healthy"]
-    unsupported = [
-        {
-            "name": row.get("name"),
-            "type": row.get("type"),
-            "observed": f"feature health is {row.get('health')}",
-        }
-        for row in unhealthy
-    ]
-    if skipped:
-        warnings.append(f"Health diagnostics skipped {len(skipped)} unreadable timeline entries.")
-    link_frame = _link_frame_report(design, record)
-    ground_to_parent = _ground_to_parent(design, record)
-    if ground_to_parent:
-        warnings.append(
-            "The Waveguide Generator wrapper is grounded to its parent and cannot be moved or "
-            "jointed as a unit. Right-click the component in the browser and choose "
-            "Unground From Parent, or re-run Insert."
-        )
-    local_state = _local_body_state(record)
-    if link_frame.get("verdict") == "moved":
-        local_state = "modified"
-        offset = link_frame.get("offset_mm", [])
-        warnings.append(
-            "The managed body has left its link frame; tagged throat offset "
-            f"is {offset} mm in x/y/plane-z. Undo the body Move, or Detach if "
-            "the body is now yours."
-        )
-    elif link_frame.get("verdict") == "unknown":
-        warnings.append(
-            "The managed body link frame could not be checked: "
-            f"{link_frame.get('error', 'unknown reason')}."
-        )
-    if local_state == "missing":
-        warnings.append("The managed body is missing. Recreate the link; Audit cannot restore it.")
-    # Audit must report, never refuse -- and never mutate. A leftover helper
-    # body sits coincident with, and on top of, the final solid, and it stays
-    # pickable in the browser: a user selected one and simulated it instead of
-    # the waveguide. Naming it here is the only way a document built before
-    # insert-time hiding tells anyone it is there; Update is what hides it.
-    still_visible = [
-        _helper_body_name(helper) for helper in _visible_helper_bodies(record)
-    ]
-    if still_visible:
-        warnings.append(
-            "Waveguide Generator helper bodies are still visible: "
-            + ", ".join(repr(name) for name in still_visible)
-            + ". They sit on top of the exported body and can be picked and "
-            "solved in its place, and Fusion's STEP export writes every "
-            "visible body of the exported component. Run Update to have "
-            "the Waveguide Generator add-in hide them, or hide each body itself in the browser; "
-            "hiding a folder that contains them will not work."
-        )
-    role = payload.get("source_role", "HF")
-    expected = float(payload.get("expected_throat_area_mm2", 0.0) or 0.0)
-    throat_z = float(payload.get("throat_z_mm", 0.0) or 0.0)
-    if body is None or expected <= 0.0:
-        tag = {
-            "area_mm2": 0.0,
-            "tagged_faces": 0,
-            "strays_stripped": 0,
-            "repainted": False,
-            "role": role,
-        }
-    else:
-        tag = _tag_report(
-            app,
-            design,
-            body,
-            instance_id=record["instance_id"],
-            role=role,
-            throat_z_mm=throat_z,
-            expected_area_mm2=expected,
-            repair=False,
-        )
-    return {
-        "instance_id": record["instance_id"],
-        "link_state": state,
-        "parameter_drift": _parameter_drift(design, record),
-        "tag": tag,
-        "health": health,
-        "regressed": unhealthy,
-        "unsupported_references": unsupported,
-        "local_body_state": local_state,
-        "link_frame": link_frame,
-        "ground_to_parent": ground_to_parent,
-        "direct_reference_limit": (
-            "Fusion exposes no face-to-feature reverse index. Audit can name unhealthy "
-            "features, but cannot detect a reference that silently rebound to the wrong face."
-        ),
-        "bundle": str(stored_path or ""),
-        "bundle_design_name": (
-            str(bundle.manifest.get("design", {}).get("name", "")) if bundle else ""
-        ),
-        "design_name": str(record["payload"].get("design_name") or ""),
-        "link_name": str(record["payload"].get("link_name") or ""),
-        "display_name": link_display_name(record["payload"]),
-        "warnings": warnings,
-    }
-
-
-def relink(
-    app: adsk.core.Application,
-    bundle_path: str | os.PathLike[str],
-    options: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Point one existing link at a moved or renamed bundle without rebuilding."""
-
-    opts = _options(options)
-    design = _design(app)
-    record = _resolve_link(design, opts, allow_missing_body=True)
-    path = Path(bundle_path).expanduser()
-    if not path.exists():
-        raise WgLinkError(f"Relink bundle path does not exist: {path}")
-    bundle = _read_owned_bundle(path)
-    return _relink_record(
-        design,
-        record,
-        path,
-        bundle,
-        force=bool(opts.get("force")),
-    )
-
-
-def set_link_name(
-    app: adsk.core.Application,
-    link_name: object,
-    options: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Rename one link's label, changing nothing a rebuild or a return reads.
-
-    The label is the only WGLink name a user may change. The parameter
-    namespace, the wrapper component, the bundle path and every identifier are
-    deliberately untouched, so this is safe on a document that is already
-    linked, already jointed, and already driving user-authored features.
-
-    Pass an empty name to clear the label and fall back to the WG design name.
-    """
-
-    opts = _options(options)
-    design = _design(app)
-    record = _resolve_link(design, opts, allow_missing_body=True)
-    chosen = normalize_link_name(link_name)
-    _update_payload_attributes(design, record["instance_id"], {"link_name": chosen})
-    payload = dict(record["payload"])
-    payload["link_name"] = chosen
-    return {
-        "instance_id": record["instance_id"],
-        "link_name": chosen,
-        "design_name": str(payload.get("design_name") or ""),
-        "display_name": link_display_name(payload),
-        "parameter_prefix": str(payload.get("parameter_prefix") or ""),
-        "warnings": [],
-    }
-
-
 def _same_entity(left: object, right: object) -> bool:
     """Whether two Fusion handles name the same object.
 
@@ -4746,8 +4488,8 @@ def _detach_target(
     if not found:
         raise WgLinkError(
             f"Detach target entity token {token!r} is not in this document. "
-            "Entity tokens are published beside each managed object in the "
-            "audit report; pass options['entity'] to target a live handle."
+            "Run Detach from Fusion's Advanced menu on the selected copy, or "
+            "pass options['entity'] to target a live handle."
         )
     if len(found) > 1:
         raise WgLinkError(
@@ -4881,4 +4623,4 @@ def detach(
     }
 
 
-__all__ = ["WgLinkError", "audit", "detach", "insert", "relink", "update"]
+__all__ = ["WgLinkError", "detach", "insert", "update"]

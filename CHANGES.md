@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The head-less `audit`, `relink` and `set_link_name` calls are retired. The
+  refusals that pointed at them now say what to do in Fusion or WG instead
+  (move the model back into WG's CAD exchange folder or send it to CAD again,
+  then Update).
 - Insert and Update keep every sharp corner of the model's rings (a rectangular mouth, an enclosure edge)
   when they thin Waveguide Generator's grid to Fusion's 64-point ring, and spread the remaining points
   between them. Insert now uses the full 64 points; it used to thin by a power of two (for example 36 of
