@@ -89,11 +89,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def launcher_argv(ipc: Path, *, strict: bool = False) -> list[str] | None:
     """Read only the additive, explicitly enabled installed-launcher field."""
 
-    try:
-        payload = json.loads((ipc / wglink_inbox.CAPABILITIES_FILENAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(payload, dict) or type(payload.get("schemaVersion")) is not int or payload["schemaVersion"] != 1:
+    payload = wglink_inbox._capabilities(ipc)
+    if payload is None:
         return None
     launcher = payload.get("launcher")
     if not isinstance(launcher, dict) or launcher.get("ensureBackend") is not True:

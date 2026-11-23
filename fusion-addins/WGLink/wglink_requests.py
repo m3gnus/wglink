@@ -725,8 +725,7 @@ def load(ipc: Path, *, now: float | None = None) -> dict[str, Any] | None:
 
 def _advertises_exactly(ipc: Path, name: str, version: int) -> bool:
     """Whether WG's capability file (schema checked by ``wglink_inbox``) names ``name`` at ``version``."""
-    capabilities = wglink_inbox._read_json(Path(ipc) / wglink_inbox.CAPABILITIES_FILENAME)
-    return wglink_inbox._advertised(capabilities, name) and capabilities[name] == version
+    return wglink_inbox._int_value(wglink_inbox._capabilities(ipc), name) == version
 
 
 def can_show(ipc: Path) -> bool:

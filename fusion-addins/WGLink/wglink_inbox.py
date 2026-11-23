@@ -91,6 +91,40 @@ def requests_not_taken_at_startup_message(count: int) -> str:
     )
 
 
+def _read_capabilities(ipc_folder: Path | None) -> Any:
+    """WG's capability file as parsed JSON, unchecked; None when missing or unreadable.
+
+    The one place the add-in reads ``wg-capabilities.json``.
+    """
+
+    if ipc_folder is None:
+        return None
+    return _read_json(Path(ipc_folder) / CAPABILITIES_FILENAME)
+
+
+def _known_schema(payload: object) -> bool:
+    """Whether parsed capability contents are an object of capability schema 1 (an integer)."""
+
+    if not isinstance(payload, Mapping):
+        return False
+    schema = payload.get("schemaVersion")
+    return type(schema) is int and schema == CAPABILITIES_SCHEMA_VERSION
+
+
+def _capabilities(ipc_folder: Path | None) -> Mapping[str, Any] | None:
+    """WG's capability file when it is a schema-1 object; None otherwise."""
+
+    payload = _read_capabilities(ipc_folder)
+    return payload if _known_schema(payload) else None
+
+
+def _int_value(payload: Mapping[str, Any] | None, name: str) -> int | None:
+    """``payload[name]`` when it is an integer (a boolean is not one); else None."""
+
+    value = payload.get(name) if payload is not None else None
+    return value if type(value) is int else None
+
+
 def _advertised(payload: object, name: str, minimum: int = 1) -> bool:
     """Whether a capability file names ``name`` as an integer of at least ``minimum``.
 
@@ -98,19 +132,16 @@ def _advertised(payload: object, name: str, minimum: int = 1) -> bool:
     a value that is not such an integer (a boolean is not one) reads as no.
     """
 
-    if not isinstance(payload, Mapping):
+    if not _known_schema(payload):
         return False
-    schema = payload.get("schemaVersion")
-    if isinstance(schema, bool) or schema != CAPABILITIES_SCHEMA_VERSION:
-        return False
-    value = payload.get(name)
-    return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
+    value = _int_value(payload, name)
+    return value is not None and value >= minimum
 
 
 def wg_acknowledges(ipc_folder: Path) -> bool:
     """Whether WG advertises that it writes an acknowledgement for each request."""
 
-    payload = _read_json(Path(ipc_folder) / CAPABILITIES_FILENAME)
+    payload = _capabilities(ipc_folder)
     return (_advertised(payload, SOLVE_ACKNOWLEDGEMENT)
             and SOLVE_COMMAND_DELIVERY in payload)
 
@@ -123,16 +154,15 @@ def wg_reports_request_status(ipc_folder: Path) -> bool:
     briefly missing never downgrades a request already being followed.
     """
 
-    return _advertised(_read_json(Path(ipc_folder) / CAPABILITIES_FILENAME),
+    return _advertised(_capabilities(ipc_folder),
                        wglink_protocol.REQUEST_STATUS_CAPABILITY,
                        wglink_protocol.REQUEST_STATUS_SCHEMA_VERSION)
 
 
 def wg_stopped(ipc_folder: Path) -> bool:
-    """Whether WG's capability file says it shut down (``stoppedAt``)."""
+    """Whether WG's capability file says it shut down (``stoppedAt``), whatever its schema."""
 
-    return wglink_protocol.capabilities_stopped(
-        _read_json(Path(ipc_folder) / CAPABILITIES_FILENAME))
+    return wglink_protocol.capabilities_stopped(_read_capabilities(ipc_folder))
 
 
 #: A status file WG is replacing can be briefly unreadable on Windows: one
@@ -285,20 +315,8 @@ def wg_delivery_version(ipc_folder: Path, name: str) -> int:
     know, or a value that is not an integer of at least 2 all read as 1.
     """
 
-    payload = _read_json(Path(ipc_folder) / CAPABILITIES_FILENAME)
-    if not isinstance(payload, Mapping):
-        return 1
-    schema = payload.get("schemaVersion")
-    if (
-        isinstance(schema, bool)
-        or not isinstance(schema, int)
-        or schema != CAPABILITIES_SCHEMA_VERSION
-    ):
-        return 1
-    value = payload.get(name)
-    if isinstance(value, bool) or not isinstance(value, int) or value < 2:
-        return 1
-    return value
+    value = _int_value(_capabilities(ipc_folder), name)
+    return value if value is not None and value >= 2 else 1
 
 
 def wg_source_identity(ipc_folder: Path | None) -> bool:
@@ -309,35 +327,13 @@ def wg_source_identity(ipc_folder: Path | None) -> bool:
     an integer of at least 1 (a boolean is not one) all mean "do not declare it".
     """
 
-    if ipc_folder is None:
-        return False
-    payload = _read_json(Path(ipc_folder) / CAPABILITIES_FILENAME)
-    if not isinstance(payload, Mapping):
-        return False
-    schema = payload.get("schemaVersion")
-    if (
-        isinstance(schema, bool)
-        or not isinstance(schema, int)
-        or schema != CAPABILITIES_SCHEMA_VERSION
-    ):
-        return False
-    value = payload.get(SOURCE_IDENTITY)
-    return not isinstance(value, bool) and isinstance(value, int) and value >= 1
+    return wg_manifest_feature(ipc_folder, SOURCE_IDENTITY)
 
 
 def wg_manifest_feature(ipc_folder: Path | None, name: str) -> bool:
     """Whether WG advertises a version-1 optional return-manifest feature."""
 
-    if ipc_folder is None:
-        return False
-    payload = _read_json(Path(ipc_folder) / CAPABILITIES_FILENAME)
-    if not isinstance(payload, Mapping):
-        return False
-    schema = payload.get("schemaVersion")
-    if isinstance(schema, bool) or schema != CAPABILITIES_SCHEMA_VERSION:
-        return False
-    value = payload.get(name)
-    return not isinstance(value, bool) and isinstance(value, int) and value >= 1
+    return _advertised(_capabilities(ipc_folder), name)
 
 
 def wg_speaks_delivery_version(ipc_folder: Path) -> bool:
@@ -358,17 +354,10 @@ def wg_speaks_delivery_version(ipc_folder: Path) -> bool:
 def _require_capabilities(ipc_folder: Path, outdated_message: str) -> Mapping[str, Any]:
     """Separate an unavailable advertisement from an unsupported schema."""
 
-    payload = _read_json(Path(ipc_folder) / CAPABILITIES_FILENAME)
+    payload = _read_capabilities(ipc_folder)
     if payload is None:
         raise WgNotCollectingError(WG_NOT_COLLECTING_MESSAGE)
-    if not isinstance(payload, Mapping):
-        raise WgOutdatedError(outdated_message)
-    schema = payload.get("schemaVersion")
-    if (
-        isinstance(schema, bool)
-        or not isinstance(schema, int)
-        or schema != CAPABILITIES_SCHEMA_VERSION
-    ):
+    if not _known_schema(payload):
         raise WgOutdatedError(outdated_message)
     return payload
 
@@ -377,8 +366,7 @@ def require_fusion_delivery(ipc_folder: Path) -> None:
     """Require only WG's Fusion-bound channel, independent of its Solve consumer."""
 
     payload = _require_capabilities(ipc_folder, WG_OUTDATED_MESSAGE)
-    value = payload.get(FUSION_REQUEST_DELIVERY)
-    if isinstance(value, bool) or not isinstance(value, int) or value < DELIVERY_VERSION:
+    if not _advertised(payload, FUSION_REQUEST_DELIVERY, DELIVERY_VERSION):
         raise WgOutdatedError(WG_OUTDATED_MESSAGE)
 
 
@@ -392,8 +380,7 @@ def require_wg_delivery(ipc_folder: Path) -> None:
         (SOLVE_COMMAND_DELIVERY, WG_REQUEST_SCHEMA_VERSION),
         (FUSION_REQUEST_DELIVERY, DELIVERY_VERSION),
     ):
-        value = payload.get(name)
-        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        if not _advertised(payload, name, minimum):
             raise WgOutdatedError(WG_OUTDATED_MESSAGE)
 
 
@@ -735,10 +722,8 @@ def write_solve_request_fields(
 
 def wg_mesh_limits(ipc_folder: Path | None) -> dict[str, int]:
     """The limits WG advertises, valid ones only; a missing or unreadable advertisement gives none."""
-    payload = _read_json(Path(ipc_folder) / CAPABILITIES_FILENAME) if ipc_folder is not None else None
-    valid = (isinstance(payload, Mapping) and type(payload.get("schemaVersion")) is int
-             and payload["schemaVersion"] == CAPABILITIES_SCHEMA_VERSION)
-    limits = payload.get("meshLimits") if valid else None
+    payload = _capabilities(ipc_folder)
+    limits = payload.get("meshLimits") if payload is not None else None
     limits = limits if isinstance(limits, Mapping) else {}
     found = {key: wglink_protocol.advertised_limit(limits, key)
              for key in ("solvedTriangles", "fullDomainWarning")}
