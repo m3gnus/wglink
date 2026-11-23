@@ -44,12 +44,12 @@ def test_an_entry_point_records_the_cause_that_reached_it(log):
 def test_the_same_entry_point_under_two_causes_is_two_rows(log):
     with wglink_activity.because(wglink_activity.CAUSE_COMMAND):
         log.record("resolve_links")
-    with wglink_activity.because(wglink_activity.CAUSE_TICK):
+    with wglink_activity.because(wglink_activity.CAUSE_STARTUP):
         log.record("resolve_links")
         log.record("resolve_links")
 
     assert log.counts() == {
-        "resolve_links": {wglink_activity.CAUSE_COMMAND: 1, wglink_activity.CAUSE_TICK: 2}
+        "resolve_links": {wglink_activity.CAUSE_COMMAND: 1, wglink_activity.CAUSE_STARTUP: 2}
     }
 
 
@@ -71,7 +71,7 @@ def test_between_commands_excludes_command_work_and_keeps_everything_else(log):
     with wglink_activity.because(wglink_activity.CAUSE_COMMAND):
         log.record("resolve_links")
         log.record("measure_geometry")
-    with wglink_activity.because(wglink_activity.CAUSE_TICK):
+    with wglink_activity.because("timer"):
         log.record("resolve_links")
     with wglink_activity.because("file-request"):
         log.record("publish_status")
@@ -88,7 +88,7 @@ def test_a_quiet_log_reports_nothing_between_commands(log):
 
 def test_the_cause_is_restored_after_the_block_including_on_an_exception(log):
     with pytest.raises(RuntimeError):
-        with wglink_activity.because(wglink_activity.CAUSE_TICK):
+        with wglink_activity.because(wglink_activity.CAUSE_STARTUP):
             raise RuntimeError("the tick failed")
     log.record("resolve_links")
 
@@ -96,14 +96,14 @@ def test_the_cause_is_restored_after_the_block_including_on_an_exception(log):
 
 
 def test_nesting_restores_the_outer_cause(log):
-    with wglink_activity.because(wglink_activity.CAUSE_TICK):
+    with wglink_activity.because(wglink_activity.CAUSE_STARTUP):
         with wglink_activity.because("file-request"):
             log.record("publish_status")
         log.record("resolve_links")
 
     assert log.counts() == {
         "publish_status": {"file-request": 1},
-        "resolve_links": {wglink_activity.CAUSE_TICK: 1},
+        "resolve_links": {wglink_activity.CAUSE_STARTUP: 1},
     }
 
 
@@ -154,13 +154,13 @@ def test_an_unnameable_entry_point_is_counted_rather_than_dropped(log):
 
 
 def test_a_snapshot_is_a_copy_not_the_live_mapping(log):
-    with wglink_activity.because(wglink_activity.CAUSE_TICK):
+    with wglink_activity.because(wglink_activity.CAUSE_STARTUP):
         log.record("resolve_links")
     snapshot = log.counts()
-    with wglink_activity.because(wglink_activity.CAUSE_TICK):
+    with wglink_activity.because(wglink_activity.CAUSE_STARTUP):
         log.record("resolve_links")
 
-    assert snapshot == {"resolve_links": {wglink_activity.CAUSE_TICK: 1}}
+    assert snapshot == {"resolve_links": {wglink_activity.CAUSE_STARTUP: 1}}
 
 
 def test_a_named_command_is_a_command_and_bounded_work_is_not_a_finding(log):

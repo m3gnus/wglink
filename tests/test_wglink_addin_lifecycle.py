@@ -371,15 +371,10 @@ def _load_instance(monkeypatch, name: str, ui: _UI, app: _Application | None = N
     # workspace. Individual handoff tests replace this with their temp folder.
     monkeypatch.setattr(module.wglink_workspace, "bundle_folder", lambda: None)
     monkeypatch.setattr(module.wglink_workspace, "ipc_folder", lambda **_kwargs: None)
-    # Nor read the user's own WGLink settings: the activation gate lives there,
-    # and a developer who switched coordination off must not flip this suite.
+    # Nor read the user's own WGLink settings.
     monkeypatch.setattr(
         module, "SETTINGS_PATH", Path(tempfile.mkdtemp(prefix="wglink-settings-")) / "settings.json"
     )
-    # This file exercises the existing automatic engines. Opt in explicitly;
-    # the production default is off. Activation tests remove this setting.
-    module.SETTINGS_PATH.write_text('{"automatic_coordination": true}', encoding="utf-8")
-    module._activation = module._read_activation()
     return module
 
 
@@ -1672,37 +1667,25 @@ def test_adopted_instance_waits_without_publishing_an_unserviceable_session(
 
     first = _load_instance(monkeypatch, "WGLink_watch_first", ui, app)
     first.run(None)
-    assert first.WATCH_EVENT_ID in app.events
-    assert first._watch_thread is not None and first._watch_thread.is_alive()
+    assert set(app.events) == {first.FOLLOWUP_EVENT_ID}
 
     second = _load_instance(monkeypatch, "WGLink_watch_second", ui, app)
     published: list[bool] = []
     monkeypatch.setattr(second, "_publish_fusion_status", lambda: published.append(True))
     second.run(None)
-    assert second._watch_thread is None
-    assert second._candidate_thread is not None and second._candidate_thread.is_alive()
+    assert second._owned is False
     assert published == []
-    # The owner registers its watch and follow-up events; the standby only
-    # registers its private promotion event.
-    assert set(app.events) == {
-        first.WATCH_EVENT_ID,
-        first.FOLLOWUP_EVENT_ID,
-        second._candidate_event_id,
-    }
+    # The standby registers nothing: no thread or timer makes it take over.
+    assert set(app.events) == {first.FOLLOWUP_EVENT_ID}
     assert second._ipc_lease_snapshot()["owner"] == first._watch_session_id
 
-    # The standby stops only its private candidate event and leaves the owner.
     second.stop(None)
-    assert first.WATCH_EVENT_ID in app.events
-    assert second._candidate_event_id not in app.events
-    assert first._watch_thread.is_alive()
-
+    assert set(app.events) == {first.FOLLOWUP_EVENT_ID}
     first.stop(None)
-    assert first.WATCH_EVENT_ID not in app.events
-    assert first._watch_thread is None
+    assert app.events == {}
 
 
-def test_owner_first_stop_promotes_the_surviving_registration(
+def test_a_standby_takes_over_when_it_is_run_again_after_the_owner_stops(
     monkeypatch, tmp_path: Path
 ) -> None:
     panels = _Panels()
@@ -1716,63 +1699,27 @@ def test_owner_first_stop_promotes_the_surviving_registration(
 
     first.run(None)
     second.run(None)
-    candidate = second._candidate_handler
     old_panel = panels.itemById(first.PANEL_ID)
-    assert candidate is not None and old_panel is not None
+    assert old_panel is not None and second._owned is False
     status = tmp_path / first.wglink_status.FUSION_STATUS_FILENAME
     assert json.loads(status.read_text())["sessionId"] == first._watch_session_id
 
     first.stop(None)
     assert panels.itemById(first.PANEL_ID) is None
     assert not status.exists()
-    candidate.notify(None)
+    second.run(None)
 
     replacement = panels.itemById(second.PANEL_ID)
     assert replacement is not None and replacement is not old_panel
     assert second._owned is True
-    assert second._watch_thread is not None and second._watch_thread.is_alive()
-    assert second._candidate_thread is None
     assert second._ipc_lease_snapshot()["owner"] == second._watch_session_id
     assert json.loads(status.read_text())["sessionId"] == second._watch_session_id
     second.stop(None)
 
 
-def test_three_registrations_promote_one_at_a_time(monkeypatch) -> None:
-    panels = _Panels()
-    definitions = _Definitions(reserve_ids=False)
-    ui = _UI(panels, definitions)
-    app = _Application(ui)
-    registrations = [
-        _load_instance(monkeypatch, f"WGLink_three_{index}", ui, app)
-        for index in range(3)
-    ]
-    for registration in registrations:
-        monkeypatch.setattr(
-            registration.wglink_workspace, "ipc_folder", lambda **_kwargs: None
-        )
-        registration.run(None)
-
-    first, second, third = registrations
-    second_candidate = second._candidate_handler
-    third_candidate = third._candidate_handler
-    assert second_candidate is not None and third_candidate is not None
-    assert [registration._owned for registration in registrations] == [True, False, False]
-
-    first.stop(None)
-    second_candidate.notify(None)
-    third_candidate.notify(None)
-    assert [registration._owned for registration in registrations] == [False, True, False]
-    assert third._candidate_thread is not None and third._candidate_thread.is_alive()
-    assert second._ipc_lease_snapshot()["owner"] == second._watch_session_id
-
-    second.stop(None)
-    third_candidate.notify(None)
-    assert third._owned is True
-    assert third._ipc_lease_snapshot()["owner"] == third._watch_session_id
-    third.stop(None)
-
-
 def test_expired_owner_is_replaced_and_cannot_tear_successor_down(monkeypatch) -> None:
+    """An older registration's lease, left unrenewed, is taken over at start."""
+
     panels = _Panels()
     definitions = _Definitions(reserve_ids=False)
     ui = _UI(panels, definitions)
@@ -1782,30 +1729,22 @@ def test_expired_owner_is_replaced_and_cannot_tear_successor_down(monkeypatch) -
     monkeypatch.setattr(first.wglink_workspace, "ipc_folder", lambda **_kwargs: None)
     monkeypatch.setattr(second.wglink_workspace, "ipc_folder", lambda **_kwargs: None)
     first.run(None)
-    second.run(None)
-    candidate = second._candidate_handler
-    assert candidate is not None
-
-    # Model an owner whose worker vanished without Fusion delivering stop().
-    assert first._watch_stop is not None and first._watch_thread is not None
-    first._watch_stop.set()
-    first._watch_thread.join(timeout=1)
+    # Model an older add-in owner that renewed its lease on a timer and stopped
+    # renewing it without Fusion delivering stop().
     with first._ipc_owner_runtime.lock:
         first._ipc_owner_runtime.renewed_at = (
             first._lease_now() - first.OWNER_LEASE_SECONDS - 1
         )
-    candidate.notify(None)
+    second.run(None)
     replacement = panels.itemById(second.PANEL_ID)
     assert replacement is not None and second._owned is True
     assert first._owns_ipc_lease() is False
-    assert first.WATCH_EVENT_ID not in app.events
-    assert second.WATCH_EVENT_ID in app.events
 
     # A delayed Fusion stop callback from the expired registration sees that
-    # its authority is gone and leaves the successor's controls/event intact.
+    # its authority is gone and leaves the successor's controls intact.
     first.stop(None)
     assert panels.itemById(second.PANEL_ID) is replacement
-    assert second.WATCH_EVENT_ID in app.events
+    assert second.FOLLOWUP_EVENT_ID in app.events
     second.stop(None)
 
 
@@ -2104,8 +2043,8 @@ def _count_measurements(monkeypatch, module) -> list[int]:
     return calls
 
 
-def test_document_links_time_each_phase_of_the_tick_it_runs_on(monkeypatch) -> None:
-    """Which phase costs the four-second tick, measured where it runs.
+def test_document_links_time_each_phase_of_the_snapshot(monkeypatch) -> None:
+    """Which phase costs a status snapshot, measured where it runs.
 
     The measured half walks the whole export scope and fingerprints every
     included face. The tick no longer pays for it -- it reads the cache, and a
@@ -2127,7 +2066,7 @@ def test_document_links_time_each_phase_of_the_tick_it_runs_on(monkeypatch) -> N
 
     snapshot = module._fusion_snapshot()
     diagnostics = snapshot["diagnostics"]
-    assert diagnostics["watchIntervalSeconds"] == module.WATCH_INTERVAL_SECONDS
+    assert "watchIntervalSeconds" not in diagnostics
     assert "snapshot_ms" in diagnostics["lastTickMs"]
 
 
@@ -2320,6 +2259,29 @@ def _write_version_3(marker: Path, payload: dict[str, object], sequence: int = 1
     }))
 
 
+def _carry_handoff(module) -> str:
+    """Apply a WG handoff the way WG's Send to CAD now arrives: as a command.
+
+    The production carrier, ``_service_wg_handoff``, runs only for the
+    registration that holds the active IPC lease.
+    """
+
+    if not module._owns_active_ipc_lease():
+        assert module._claim_ipc_lease() and module._activate_ipc_lease()
+    return module._service_wg_handoff()
+
+
+def _carry_refresh(module) -> None:
+    """Pay for a pending geometry refresh and publish, as the main thread does.
+
+    The retired watch tick used to carry this every four seconds; now only
+    explicit work does (a command's follow-up, start-up, a WG handoff).
+    """
+
+    module._service_geometry_refresh()
+    module._publish_fusion_status(module._fusion_snapshot())
+
+
 def _guarded_document(monkeypatch, name: str):
     """A real linked document, one published heartbeat, and a deferring cache.
 
@@ -2371,35 +2333,6 @@ def _heartbeat_snapshot(fixture) -> dict[str, object]:
     }
 
 
-def _pending_return(fixture, monkeypatch, tmp_path, **overrides):
-    module = fixture.module
-    _modern_manifest_features(monkeypatch, module)
-    published = fixture.published[0]
-    fields = {
-        "request_id": "request-a",
-        "design_id": published["design_id"],
-        "document_id": "fusion:doc-a",
-        "instance_id": published["instance_id"],
-        "expected_return_state_hash": published["document_signature_hash"],
-        "operation_id": "request-a",
-        "delivery_sequence": 1,
-    }
-    fields.update(overrides)
-    request = types.SimpleNamespace(**fields)
-    _claim_in_place(monkeypatch, module)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: request)
-    monkeypatch.setattr(module.wglink_workspace, "return_folder", lambda: tmp_path)
-    monkeypatch.setattr(module.wglink_workspace, "capture_document", lambda: False)
-    sent: list[dict[str, object]] = []
-    monkeypatch.setattr(
-        module.wglink_send, "send", lambda _app, options, **_k: sent.append(options)
-    )
-    monkeypatch.setattr(
-        module.wglink_handoff, "acknowledge_return_request", lambda _request: True
-    )
-    return sent
-
-
 def _pending_update(fixture, monkeypatch, tmp_path, **overrides):
     module = fixture.module
     published = fixture.published[0]
@@ -2440,9 +2373,8 @@ def _pending_update(fixture, monkeypatch, tmp_path, **overrides):
     return mutations
 
 
-@pytest.mark.parametrize("channel", ["return", "update"])
 def test_a_cached_token_does_not_authorize_an_edited_managed_body(
-    monkeypatch, tmp_path: Path, channel: str
+    monkeypatch, tmp_path: Path
 ) -> None:
     """The guard is optimistic concurrency, so it has to observe the present.
 
@@ -2453,7 +2385,7 @@ def test_a_cached_token_does_not_authorize_an_edited_managed_body(
     rebuild sketches and parameters over the edit.
     """
 
-    fixture = _guarded_document(monkeypatch, f"WGLink_guard_revision_{channel}")
+    fixture = _guarded_document(monkeypatch, f"WGLink_guard_revision_update")
     module = fixture.module
     fixture.body.revisionId = "revision-2"
     snapshot = _heartbeat_snapshot(fixture)
@@ -2467,25 +2399,18 @@ def test_a_cached_token_does_not_authorize_an_edited_managed_body(
         == fixture.published[0]["document_signature_hash"]
     )
 
-    if channel == "return":
-        effects = _pending_return(fixture, monkeypatch, tmp_path)
-        assert module._apply_pending_return_request(snapshot) == module.HANDLED
-        expected_title = "Waveguide Generator"
-        fragment = "changed after WG displayed its status"
-    else:
-        effects = _pending_update(fixture, monkeypatch, tmp_path)
-        assert module._apply_pending_handoff(snapshot) == module.HANDLED
-        expected_title = "Waveguide Generator"
-        fragment = "changed after WG prepared this update"
+    effects = _pending_update(fixture, monkeypatch, tmp_path)
+    assert module._apply_pending_handoff(snapshot) == module.HANDLED
+    expected_title = "Waveguide Generator"
+    fragment = "changed after WG prepared this update"
 
     assert effects == []
     assert [title for title, _text in fixture.ui.messages] == [expected_title]
     assert fragment in "\n".join(fixture.ui.text_palette.written)
 
 
-@pytest.mark.parametrize("channel", ["return", "update"])
 def test_a_cached_token_does_not_authorize_changed_untracked_geometry(
-    monkeypatch, tmp_path: Path, channel: str
+    monkeypatch, tmp_path: Path
 ) -> None:
     """The cheap change key cannot see the whole document, and never could.
 
@@ -2496,7 +2421,7 @@ def test_a_cached_token_does_not_authorize_changed_untracked_geometry(
     has genuinely moved.
     """
 
-    fixture = _guarded_document(monkeypatch, f"WGLink_guard_untracked_{channel}")
+    fixture = _guarded_document(monkeypatch, f"WGLink_guard_untracked_update")
     module = fixture.module
     neighbour = _managed_body("Bracket")
     neighbour.parentComponent = fixture.design.rootComponent
@@ -2508,12 +2433,8 @@ def test_a_cached_token_does_not_authorize_changed_untracked_geometry(
         == fixture.published[0]["document_signature_hash"]
     )
 
-    if channel == "return":
-        effects = _pending_return(fixture, monkeypatch, tmp_path)
-        assert module._apply_pending_return_request(snapshot) == module.HANDLED
-    else:
-        effects = _pending_update(fixture, monkeypatch, tmp_path)
-        assert module._apply_pending_handoff(snapshot) == module.HANDLED
+    effects = _pending_update(fixture, monkeypatch, tmp_path)
+    assert module._apply_pending_handoff(snapshot) == module.HANDLED
 
     assert effects == []
     assert len(fixture.ui.messages) == 1
@@ -2574,7 +2495,7 @@ def test_an_idle_linked_document_keeps_its_baseline_indefinitely(
     measured = fixture.published[0]
 
     for _tick in range(50):
-        fixture.clock.value += module.WATCH_INTERVAL_SECONDS
+        fixture.clock.value += 4.0
         snapshot = _heartbeat_snapshot(fixture)
         link = snapshot["links"][0]
         assert snapshot["timings"]["geometry_state"] == "cached"
@@ -2635,7 +2556,6 @@ def test_a_startup_refresh_never_walks_an_unlinked_document(
     module = _load_instance(monkeypatch, "WGLink_startup_unlinked", ui, app)
     monkeypatch.setattr(module.wglink_workspace, "ipc_folder", lambda **_k: tmp_path)
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     app.activeProduct = types.SimpleNamespace(
         objectType="adsk::fusion::Design",
         findAttributes=lambda _group, _name: _Collection(),
@@ -2645,8 +2565,8 @@ def test_a_startup_refresh_never_walks_an_unlinked_document(
 
     module.run(None)
     try:
-        handler = module._watch_handler
-        assert handler is not None
+        # Explicit work (a command's follow-up) is what now carries a refresh.
+        handler = types.SimpleNamespace(notify=lambda _args: _carry_refresh(module))
         for _tick in range(5):
             handler.notify(None)
 
@@ -2698,7 +2618,6 @@ def test_the_refresh_throttle_never_outlives_the_observation_it_protects(
     fixture = _guarded_document(monkeypatch, "WGLink_throttle_cap")
     module = fixture.module
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     calls = _count_measurements(monkeypatch, module)
     module._geometry_state_cache["cost_ms"] = 20_000.0
     fixture.body.revisionId = "revision-2"
@@ -2708,8 +2627,8 @@ def test_the_refresh_throttle_never_outlives_the_observation_it_protects(
         module.GEOMETRY_STATE_MAX_AGE_SECONDS
     )
     for _tick in range(20):
-        fixture.clock.value += module.WATCH_INTERVAL_SECONDS
-        module._on_watch_tick()
+        fixture.clock.value += 4.0
+        _carry_refresh(module)
 
     assert len(calls) == 1
     assert module._geometry_refresh_pending is None
@@ -2742,9 +2661,8 @@ def test_a_switch_is_not_throttled_by_the_previous_documents_cost(
     assert module._geometry_refresh_pending is None
 
 
-@pytest.mark.parametrize("channel", ["return", "update"])
 def test_a_guard_that_cannot_measure_refuses_the_operation(
-    monkeypatch, tmp_path: Path, channel: str
+    monkeypatch, tmp_path: Path
 ) -> None:
     """"Cannot confirm" is a refusal, not a pass.
 
@@ -2756,7 +2674,7 @@ def test_a_guard_that_cannot_measure_refuses_the_operation(
     rather than an exotic one.
     """
 
-    fixture = _guarded_document(monkeypatch, f"WGLink_guard_unmeasurable_{channel}")
+    fixture = _guarded_document(monkeypatch, f"WGLink_guard_unmeasurable_update")
     module = fixture.module
     snapshot = _heartbeat_snapshot(fixture)
     _compatible_wg(monkeypatch, module)
@@ -2772,14 +2690,9 @@ def test_a_guard_that_cannot_measure_refuses_the_operation(
         },
     )
 
-    if channel == "return":
-        effects = _pending_return(fixture, monkeypatch, tmp_path)
-        assert module._apply_pending_return_request(snapshot) == module.HANDLED
-        expected_title = "Waveguide Generator"
-    else:
-        effects = _pending_update(fixture, monkeypatch, tmp_path)
-        assert module._apply_pending_handoff(snapshot) == module.HANDLED
-        expected_title = "Waveguide Generator"
+    effects = _pending_update(fixture, monkeypatch, tmp_path)
+    assert module._apply_pending_handoff(snapshot) == module.HANDLED
+    expected_title = "Waveguide Generator"
 
     assert effects == []
     assert [title for title, _text in fixture.ui.messages] == [expected_title]
@@ -2874,11 +2787,10 @@ def test_a_linked_unsaved_document_reports_its_state_under_fusions_proxies(
         monkeypatch, "WGLink_proxy_heartbeat"
     )
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     calls = _count_measurements(monkeypatch, module)
 
     for _tick in range(5):
-        module._on_watch_tick()
+        _carry_refresh(module)
 
     timings: dict[str, float] = {}
     links = module._document_links(timings)
@@ -2932,13 +2844,12 @@ def test_a_linked_document_opened_after_the_add_in_loaded_reports_its_state(
     module = _load_instance(monkeypatch, "WGLink_open_after_load", ui, app)
     monkeypatch.setattr(module.wglink_workspace, "ipc_folder", lambda **_k: tmp_path)
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     calls = _count_measurements(monkeypatch, module)
 
     module.run(None)
     try:
-        handler = module._watch_handler
-        assert handler is not None
+        # Explicit work (a command's follow-up) is what now carries a refresh.
+        handler = types.SimpleNamespace(notify=lambda _args: _carry_refresh(module))
         handler.notify(None)
         assert calls == []  # nothing is open; there is nothing to look at
 
@@ -2973,15 +2884,14 @@ def test_a_linked_document_opened_after_a_drawing_reports_its_state(
     module = _load_instance(monkeypatch, "WGLink_open_after_drawing", ui, app)
     monkeypatch.setattr(module.wglink_workspace, "ipc_folder", lambda **_k: tmp_path)
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     app.activeProduct = types.SimpleNamespace(objectType="adsk::drawing::Drawing")
     app.activeDocument = types.SimpleNamespace(name="Sheet 1")
     calls = _count_measurements(monkeypatch, module)
 
     module.run(None)
     try:
-        handler = module._watch_handler
-        assert handler is not None
+        # Explicit work (a command's follow-up) is what now carries a refresh.
+        handler = types.SimpleNamespace(notify=lambda _args: _carry_refresh(module))
         for _tick in range(3):
             handler.notify(None)
         assert calls == []
@@ -3014,7 +2924,6 @@ def test_a_request_lost_before_it_is_answered_is_asked_again(
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_lost_request")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _count_measurements(monkeypatch, module)
     real_id = module._active_document_id
@@ -3034,7 +2943,7 @@ def test_a_request_lost_before_it_is_answered_is_asked_again(
     # Asking only when the document *changes* never asks a second time.
     monkeypatch.setattr(module, "_active_document_id", real_id)
     for _tick in range(4):
-        module._on_watch_tick()
+        _carry_refresh(module)
 
     assert len(calls) == 1
     assert module._document_links()[0]["document_signature_hash"]
@@ -3055,7 +2964,6 @@ def test_a_refresh_for_a_document_whose_links_went_is_spent_without_walking_it(
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_links_vanished")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     _ask_for_refresh(module, "document-seen")
     assert module._geometry_refresh_pending is not None
@@ -3066,7 +2974,7 @@ def test_a_refresh_for_a_document_whose_links_went_is_spent_without_walking_it(
     )
 
     for _tick in range(5):
-        module._on_watch_tick()
+        _carry_refresh(module)
 
     assert calls == []
     assert module._geometry_refresh_pending is None
@@ -3104,12 +3012,11 @@ def test_a_document_that_cannot_be_measured_is_not_retried_every_tick(
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_retry_rate")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _unmeasurable(monkeypatch, module)
 
     for _tick in range(20):
-        module._on_watch_tick()
+        _carry_refresh(module)
 
     assert len(calls) == 1
     assert module._document_links()[0]["document_signature_hash"] == ""
@@ -3132,7 +3039,6 @@ def test_a_document_that_becomes_measurable_recovers_by_itself(
 
     module, _design, _body = _tick_module(monkeypatch, "WGLink_retry_recovery")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     clock = types.SimpleNamespace(value=1000.0)
     monkeypatch.setattr(module.time, "monotonic", lambda: clock.value)
@@ -3140,8 +3046,8 @@ def test_a_document_that_becomes_measurable_recovers_by_itself(
     failing = _unmeasurable(monkeypatch, module)
 
     for _tick in range(20):
-        clock.value += module.WATCH_INTERVAL_SECONDS
-        module._on_watch_tick()
+        clock.value += 4.0
+        _carry_refresh(module)
     assert len(failing) == 2  # once, then once a minute
 
     # Whatever it was, it passed.
@@ -3149,8 +3055,8 @@ def test_a_document_that_becomes_measurable_recovers_by_itself(
     calls = _count_measurements(monkeypatch, module)
     clock.value += module.GEOMETRY_REFRESH_RETRY_SECONDS
     for _tick in range(3):
-        clock.value += module.WATCH_INTERVAL_SECONDS
-        module._on_watch_tick()
+        clock.value += 4.0
+        _carry_refresh(module)
 
     assert len(calls) == 1
     timings: dict[str, float] = {}
@@ -3286,14 +3192,13 @@ def test_a_measurement_that_arrives_stops_the_add_in_asking(monkeypatch) -> None
 
     module, _design, body = _tick_module(monkeypatch, "WGLink_budget_cleared")
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _count_measurements(monkeypatch, module)
 
     for index in range(30):
         # Edited on every tick: stale, which is not the same as unobserved.
         body.revisionId = f"revision-{index}"
-        module._on_watch_tick()
+        _carry_refresh(module)
 
     assert len(calls) == 1
     assert module._geometry_refresh_attempts == {}
@@ -3326,9 +3231,8 @@ def test_a_stale_stamped_request_never_blocks_the_active_documents_own(
     assert module._geometry_refresh_pending is pending
 
 
-@pytest.mark.parametrize("channel", ["return", "update"])
 def test_a_document_switch_does_not_authorize_the_other_documents_token(
-    monkeypatch, tmp_path: Path, channel: str
+    monkeypatch, tmp_path: Path
 ) -> None:
     """WG's expectation can only ever be honoured against the live document.
 
@@ -3339,7 +3243,7 @@ def test_a_document_switch_does_not_authorize_the_other_documents_token(
     thing between a foreign token and a rebuild.
     """
 
-    fixture = _guarded_document(monkeypatch, f"WGLink_guard_switch_{channel}")
+    fixture = _guarded_document(monkeypatch, f"WGLink_guard_switch_update")
     module = fixture.module
     other_design, _other_body = _linked_document(
         module, instance_id="wgi-other", export_id="wge_9"
@@ -3348,32 +3252,21 @@ def test_a_document_switch_does_not_authorize_the_other_documents_token(
     fixture.active["document_id"] = "fusion:doc-b"
     snapshot = _heartbeat_snapshot(fixture)
 
-    if channel == "return":
-        effects = _pending_return(
-            fixture,
-            monkeypatch,
-            tmp_path,
-            document_id="fusion:doc-b",
-            instance_id="wgi-other",
-        )
-        assert module._apply_pending_return_request(snapshot) == module.HANDLED
-    else:
-        effects = _pending_update(
-            fixture,
-            monkeypatch,
-            tmp_path,
-            expected_document_id="fusion:doc-b",
-            expected_instance_id="wgi-other",
-        )
-        assert module._apply_pending_handoff(snapshot) == module.HANDLED
+    effects = _pending_update(
+        fixture,
+        monkeypatch,
+        tmp_path,
+        expected_document_id="fusion:doc-b",
+        expected_instance_id="wgi-other",
+    )
+    assert module._apply_pending_handoff(snapshot) == module.HANDLED
 
     assert effects == []
     assert len(fixture.ui.messages) == 1
 
 
-@pytest.mark.parametrize("channel", ["return", "update"])
 def test_an_unchanged_exact_target_still_completes_its_guarded_operation(
-    monkeypatch, tmp_path: Path, channel: str
+    monkeypatch, tmp_path: Path
 ) -> None:
     """The guard refuses a moved model, not a slow one.
 
@@ -3381,24 +3274,17 @@ def test_an_unchanged_exact_target_still_completes_its_guarded_operation(
     old the cached copy of it is, so the operation the user asked for runs.
     """
 
-    fixture = _guarded_document(monkeypatch, f"WGLink_guard_unchanged_{channel}")
+    fixture = _guarded_document(monkeypatch, f"WGLink_guard_unchanged_update")
     module = fixture.module
     snapshot = _heartbeat_snapshot(fixture)
     assert snapshot["timings"]["geometry_state"] == "cached"
 
-    if channel == "return":
-        effects = _pending_return(fixture, monkeypatch, tmp_path)
-        assert module._apply_pending_return_request(snapshot) == module.HANDLED
-        assert [options["anchor_instance_id"] for options in effects] == [
-            fixture.published[0]["instance_id"]
-        ]
-    else:
-        effects = _pending_update(fixture, monkeypatch, tmp_path)
-        assert module._apply_pending_handoff(snapshot) == module.HANDLED
-        assert effects == [
-            {"instance_id": fixture.published[0]["instance_id"], "operation_id": "req-u",
-             "expected_bundle_id": "wgb_2", "expected_export_id": "wge_2", "measure_deviation": False}
-        ]
+    effects = _pending_update(fixture, monkeypatch, tmp_path)
+    assert module._apply_pending_handoff(snapshot) == module.HANDLED
+    assert effects == [
+        {"instance_id": fixture.published[0]["instance_id"], "operation_id": "req-u",
+         "expected_bundle_id": "wgb_2", "expected_export_id": "wge_2", "measure_deviation": False}
+    ]
 
     assert fixture.ui.messages == []
 
@@ -3415,11 +3301,10 @@ def test_an_idle_tick_still_costs_the_document_no_measurement(monkeypatch) -> No
     fixture = _guarded_document(monkeypatch, "WGLink_guard_idle")
     module = fixture.module
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     calls = _count_measurements(monkeypatch, module)
 
     for _tick in range(3):
-        module._on_watch_tick()
+        _carry_refresh(module)
         fixture.clock.value += 4.0
 
     assert calls == []
@@ -3505,20 +3390,19 @@ def test_only_an_explicit_refresh_measures_and_it_measures_once(monkeypatch) -> 
     fixture = _guarded_document(monkeypatch, "WGLink_explicit_refresh")
     module = fixture.module
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     fixture.body.revisionId = "revision-2"
     calls = _count_measurements(monkeypatch, module)
 
     for _tick in range(4):
-        module._on_watch_tick()
-        fixture.clock.value += module.WATCH_INTERVAL_SECONDS
+        _carry_refresh(module)
+        fixture.clock.value += 4.0
     assert calls == []
 
     _ask_for_refresh(module, "explicit")
     for _tick in range(4):
-        module._on_watch_tick()
-        fixture.clock.value += module.WATCH_INTERVAL_SECONDS
+        _carry_refresh(module)
+        fixture.clock.value += 4.0
 
     assert len(calls) == 1
     assert module._geometry_refresh_pending is None
@@ -3538,7 +3422,6 @@ def test_a_geometry_refresh_is_coalesced_to_one_pending_request(monkeypatch) -> 
     fixture = _guarded_document(monkeypatch, "WGLink_refresh_coalescing")
     module = fixture.module
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     fixture.body.revisionId = "revision-2"
     calls = _count_measurements(monkeypatch, module)
@@ -3549,9 +3432,9 @@ def test_a_geometry_refresh_is_coalesced_to_one_pending_request(monkeypatch) -> 
         _ask_for_refresh(module, reason)
     assert module._geometry_refresh_pending is pending
 
-    module._on_watch_tick()
-    fixture.clock.value += module.WATCH_INTERVAL_SECONDS
-    module._on_watch_tick()
+    _carry_refresh(module)
+    fixture.clock.value += 4.0
+    _carry_refresh(module)
 
     assert len(calls) == 1
     assert module._geometry_refresh_pending is None
@@ -3588,29 +3471,27 @@ def test_a_guarded_operation_settles_a_pending_refresh(
 ) -> None:
     """One explicit measurement answers every request outstanding for it.
 
-    A guarded return measures the live document for real. A refresh asked for
+    A guarded Update measures the live document for real. A refresh asked for
     a moment earlier wants exactly that measurement, so it is answered by it;
-    leaving the request pending would buy a second walk of the same document
-    on the next tick.
+    leaving the request pending would buy a second walk of the same document.
     """
 
     fixture = _guarded_document(monkeypatch, "WGLink_guard_settles_refresh")
     module = fixture.module
-    monkeypatch.setattr(module, "_pending_handoff", lambda: None)
     snapshot = _heartbeat_snapshot(fixture)
-    sent = _pending_return(fixture, monkeypatch, tmp_path)
+    effects = _pending_update(fixture, monkeypatch, tmp_path)
     calls = _count_measurements(monkeypatch, module)
     _ask_for_refresh(module, "document-changed")
 
-    assert module._apply_pending_return_request(snapshot) == module.HANDLED
+    assert module._apply_pending_handoff(snapshot) == module.HANDLED
 
-    assert sent and fixture.ui.messages == []
+    assert effects and fixture.ui.messages == []
     assert len(calls) == 1
     assert module._geometry_refresh_pending is None
 
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
-    fixture.clock.value += module.WATCH_INTERVAL_SECONDS
-    module._on_watch_tick()
+    monkeypatch.setattr(module, "_pending_handoff", lambda: None)
+    fixture.clock.value += 4.0
+    _carry_refresh(module)
     assert len(calls) == 1
 
 
@@ -3661,7 +3542,6 @@ def test_neither_a_linked_nor_an_unlinked_design_is_inspected_by_a_tick(
     fixture = _guarded_document(monkeypatch, "WGLink_linked_and_unlinked")
     module = fixture.module
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     monkeypatch.setattr(module, "GEOMETRY_STATE_DUTY_CYCLE", 0.0)
     calls = _count_measurements(monkeypatch, module)
     linked = fixture.app.activeProduct
@@ -3673,8 +3553,8 @@ def test_neither_a_linked_nor_an_unlinked_design_is_inspected_by_a_tick(
     for index in range(6):
         fixture.app.activeProduct = linked if index % 2 == 0 else unlinked
         fixture.body.revisionId = f"revision-{index}"
-        module._on_watch_tick()
-        fixture.clock.value += module.WATCH_INTERVAL_SECONDS
+        _carry_refresh(module)
+        fixture.clock.value += 4.0
 
     assert calls == []
 
@@ -3685,7 +3565,7 @@ def test_a_second_add_in_instance_measures_nothing_while_it_is_not_the_owner(
     """Two Fusion processes, one data directory, one measuring instance.
 
     A standby registration keeps its own cache and its own pending refresh, and
-    its watch handler refuses the tick because it does not hold the active IPC
+    its follow-up handler refuses to run because it does not hold the active IPC
     lease. Nothing it does reaches the document.
     """
 
@@ -3704,7 +3584,7 @@ def test_a_second_add_in_instance_measures_nothing_while_it_is_not_the_owner(
         calls = _count_measurements(monkeypatch, standby)
         _ask_for_refresh(standby, "document-switch")
 
-        handler = standby.WatchEventHandler()
+        handler = standby.FollowupEventHandler()
         for _tick in range(3):
             handler.notify(None)
 
@@ -3734,7 +3614,6 @@ def test_a_restart_recovers_its_measured_state_from_one_startup_refresh(
     module = _load_instance(monkeypatch, "WGLink_restart_refresh", ui, app)
     monkeypatch.setattr(module.wglink_workspace, "ipc_folder", lambda **_k: tmp_path)
     monkeypatch.setattr(module, "_pending_handoff", lambda: None)
-    monkeypatch.setattr(module, "_pending_return_request", lambda: None)
     design, body = _linked_document(module)
     body.revisionId = "revision-1"
     app.activeProduct = design
@@ -3748,8 +3627,8 @@ def test_a_restart_recovers_its_measured_state_from_one_startup_refresh(
         assert calls == []
         assert module._geometry_refresh_pending is not None
 
-        handler = module._watch_handler
-        assert handler is not None
+        # Explicit work (a command's follow-up) is what now carries a refresh.
+        handler = types.SimpleNamespace(notify=lambda _args: _carry_refresh(module))
         for _tick in range(3):
             handler.notify(None)
 
@@ -3817,55 +3696,6 @@ def test_a_cancelled_command_asks_for_no_measurement(monkeypatch) -> None:
     assert detached == []
     assert module._geometry_refresh_pending is None
     assert module._command_busy is False
-
-
-def test_a_blocked_delivery_does_not_starve_heartbeat_scheduling(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """A blocked file write does not delay the tick carrier.
-
-    The scheduling thread renews the lease and raises the owner's event without
-    calling the Fusion API, so a blocked status write cannot delay a tick -- and nothing it does measures geometry.
-    """
-
-    module, _design, _body = _tick_module(monkeypatch, "WGLink_fair_scheduling")
-    calls = _count_measurements(monkeypatch, module)
-    app = module._app()
-    monkeypatch.setattr(module.wglink_workspace, "ipc_folder", lambda **_k: tmp_path)
-    monkeypatch.setattr(module, "WATCH_INTERVAL_SECONDS", 0.01)
-    assert module._claim_ipc_lease() and module._activate_ipc_lease()
-    entered, release = threading.Event(), threading.Event()
-
-    def blocked_write(*_args):
-        entered.set()
-        release.wait(5.0)
-
-    monkeypatch.setattr(module.wglink_status, "write_fusion_status_payload", blocked_write)
-    stop = threading.Event()
-    # The snapshot is read on the main thread, as the tick does; only the
-    # delivery runs on the blocked thread (Fusion objects are main-thread only).
-    snapshot = module._fusion_snapshot()
-    publisher = threading.Thread(target=module._publish_fusion_status, args=(snapshot,), daemon=True)
-    carrier = threading.Thread(
-        target=module._watch_loop, args=(app, stop), daemon=True
-    )
-    try:
-        publisher.start()
-        assert entered.wait(5.0)
-        carrier.start()
-        deadline = time.monotonic() + 5.0
-        while len(app.fired) < 5 and time.monotonic() < deadline:
-            time.sleep(0.005)
-        # Still blocked in delivery, and the carrier has ticked regardless.
-        assert publisher.is_alive()
-        assert len(app.fired) >= 5
-        assert calls == []
-    finally:
-        stop.set()
-        release.set()
-        carrier.join(timeout=5)
-        publisher.join(timeout=5)
-        module._release_ipc_lease()
 
 
 def test_document_links_report_an_intact_body_as_update_resolves_it(monkeypatch) -> None:
@@ -3945,38 +3775,6 @@ def test_document_links_attach_exact_live_return_identities(monkeypatch) -> None
     assert link["source_state_hash"] == state["source_hash"]
 
 
-
-
-def test_heartbeat_loops_use_the_main_thread_application_reference(monkeypatch) -> None:
-    panels = _Panels()
-    definitions = _Definitions(reserve_ids=False)
-    ui = _UI(panels, definitions)
-    app = _Application(ui)
-    module = _load_instance(monkeypatch, "WGLink_captured_app", ui, app)
-
-    class OneTick:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def wait(self, _interval: float) -> bool:
-            self.calls += 1
-            return self.calls > 1
-
-    monkeypatch.setattr(
-        module,
-        "_app",
-        lambda: (_ for _ in ()).throw(AssertionError("worker called Application.get()")),
-    )
-    monkeypatch.setattr(module, "_renew_ipc_lease", lambda: True)
-
-    module._watch_loop(app, OneTick())
-    module._candidate_loop(app, OneTick())
-
-    assert app.fired == [module.WATCH_EVENT_ID, module._candidate_event_id]
-
-
-
-
 def test_a_pending_new_bundle_is_inserted_once_and_acknowledged(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -4026,8 +3824,8 @@ def test_a_pending_new_bundle_is_inserted_once_and_acknowledged(
         ),
     )
 
-    module._on_watch_tick()
-    module._on_watch_tick()
+    _carry_handoff(module)
+    _carry_handoff(module)
 
     assert inserted == [
         (app, str(bundle), {"allow_root_fallback": True, "operation_id": "req-1",
@@ -4067,7 +3865,7 @@ def test_a_pending_bundle_creates_a_design_document_when_none_is_open(
         lambda _app, path, _options: inserted.append(path),
     )
 
-    module._on_watch_tick()
+    _carry_handoff(module)
 
     assert app.activeDocument.name == "Untitled"
     assert inserted == [str(bundle)]
@@ -4117,8 +3915,8 @@ def test_a_handoff_without_an_exact_instance_never_updates_a_linked_design(
     monkeypatch.setattr(module.wglink_core, "update", _recording(mutations))
     monkeypatch.setattr(module.wglink_core, "insert", _recording(mutations))
 
-    module._on_watch_tick()
-    module._on_watch_tick()
+    _carry_handoff(module)
+    _carry_handoff(module)
 
     assert mutations == []
     assert not marker.exists()
@@ -4165,7 +3963,7 @@ def test_a_pending_update_targets_design_identity_after_bundle_move(
     updated: list[tuple[str, dict[str, str]]] = []
     monkeypatch.setattr(module.wglink_core, "update", _recording(updated))
 
-    module._on_watch_tick()
+    _carry_handoff(module)
 
     assert updated == [
         (str(bundle), {"instance_id": "instance-a", "operation_id": "req-1",
@@ -4328,145 +4126,6 @@ def test_a_duplicate_pending_update_refuses_missing_stale_or_ambiguous_identity(
     assert module._HANDOFF_RETRY_HINT in ui.messages[0][1]
 
 
-def test_a_targeted_return_refuses_if_the_active_document_changed(
-    monkeypatch, tmp_path: Path
-) -> None:
-    panels = _Panels()
-    definitions = _Definitions(reserve_ids=False)
-    ui = _UI(panels, definitions)
-    app = _Application(ui)
-    app.activeProduct = types.SimpleNamespace(objectType="adsk::fusion::Design")
-    app.activeDocument = types.SimpleNamespace(name="Other document")
-    module = _load_instance(monkeypatch, "WGLink_return_wrong_document", ui, app)
-    _claim_in_place(monkeypatch, module)
-    request = types.SimpleNamespace(
-        design_id="wgd-a",
-        document_id="fusion:expected",
-        instance_id="instance-a",
-        expected_return_state_hash="sha256:state-a",
-        request_id="request-a",
-        operation_id="request-a",
-        delivery_sequence=1,
-    )
-    monkeypatch.setattr(module, "_pending_return_request", lambda: request)
-    monkeypatch.setattr(module, "_active_document_id", lambda: "fusion:other")
-    sent: list[dict[str, object]] = []
-    monkeypatch.setattr(module.wglink_send, "send", lambda _app, options, **_k: sent.append(options))
-
-    assert module._apply_pending_return_request() == module.HANDLED
-
-    assert sent == []
-    assert ui.messages == [(
-        "Waveguide Generator",
-        "This model changed after WG checked it. Refresh CAD Link in WG, then try again."
-        f"\n\n{module._RETURN_RETRY_HINT}",
-    )]
-
-
-def test_a_refused_return_request_is_attempted_once_until_its_id_changes(
-    monkeypatch,
-) -> None:
-    panels = _Panels()
-    definitions = _Definitions(reserve_ids=False)
-    ui = _UI(panels, definitions)
-    app = _Application(ui)
-    app.activeProduct = types.SimpleNamespace(objectType="adsk::fusion::Design")
-    module = _load_instance(monkeypatch, "WGLink_return_refusal_suppression", ui, app)
-    _claim_in_place(monkeypatch, module)
-    request_a = types.SimpleNamespace(
-        design_id="wgd-a",
-        document_id="fusion:expected",
-        instance_id="instance-a",
-        expected_return_state_hash="sha256:state-a",
-        request_id="request-a",
-        operation_id="request-a",
-        delivery_sequence=1,
-    )
-    request_b = types.SimpleNamespace(**{
-        **vars(request_a),
-        "request_id": "request-b",
-    })
-    pending = {"request": request_a}
-    attempts: list[str] = []
-    monkeypatch.setattr(module, "_pending_return_request", lambda: pending["request"])
-
-    def wrong_document() -> str:
-        attempts.append(pending["request"].request_id)
-        return "fusion:other"
-
-    monkeypatch.setattr(module, "_active_document_id", wrong_document)
-
-    assert module._apply_pending_return_request() == module.HANDLED
-    # The second call must not re-run the request, and must not re-prompt --
-    # but it did no work, so it reports SUPPRESSED and leaves the tick to the
-    # survey channel behind it rather than claiming it.
-    assert module._apply_pending_return_request() == module.SUPPRESSED
-    pending["request"] = request_b
-    assert module._apply_pending_return_request() == module.HANDLED
-
-    assert attempts == ["request-a", "request-b"]
-    assert [title for title, _text in ui.messages] == [
-        "Waveguide Generator",
-        "Waveguide Generator",
-    ]
-
-
-def test_a_targeted_return_exports_only_the_exact_live_link(
-    monkeypatch, tmp_path: Path
-) -> None:
-    panels = _Panels()
-    definitions = _Definitions(reserve_ids=False)
-    ui = _UI(panels, definitions)
-    app = _Application(ui)
-    app.activeProduct = types.SimpleNamespace(objectType="adsk::fusion::Design")
-    app.activeDocument = types.SimpleNamespace(name="Tritonia V")
-    module = _load_instance(monkeypatch, "WGLink_return_exact_document", ui, app)
-    _modern_manifest_features(monkeypatch, module)
-    _claim_in_place(monkeypatch, module)
-    request = types.SimpleNamespace(
-        design_id="wgd-a",
-        document_id="fusion:doc-a",
-        instance_id="instance-a",
-        expected_return_state_hash="sha256:state-a",
-        request_id="request-a",
-        operation_id="request-a",
-        delivery_sequence=1,
-    )
-    monkeypatch.setattr(module, "_pending_return_request", lambda: request)
-    monkeypatch.setattr(module, "_active_document_id", lambda: "fusion:doc-a")
-    monkeypatch.setattr(module, "_document_links", lambda *_a, **_k: [{
-        "design_id": "wgd-a", "instance_id": "instance-a",
-        "document_signature_hash": "sha256:state-a",
-    }])
-    # This test's subject is exact-link targeting, not the state guard: the
-    # model has not moved, so the guard's fresh measurement agrees with the
-    # token WG holds.
-    _unmoved_live_state(monkeypatch, module, "sha256:state-a")
-    monkeypatch.setattr(module.wglink_workspace, "return_folder", lambda: tmp_path)
-    sent: list[dict[str, object]] = []
-    monkeypatch.setattr(module.wglink_send, "send", lambda _app, options, **_k: sent.append(options))
-    acknowledged: list[object] = []
-    monkeypatch.setattr(module.wglink_handoff, "acknowledge_return_request", acknowledged.append)
-
-    assert module._apply_pending_return_request() == module.HANDLED
-
-    assert sent == [{
-        "selection": "root",
-        "output_folder": str(tmp_path),
-        "overwrite": True,
-        "request_id": "request-a",
-        "anchor_instance_id": "instance-a",
-        "capture_document": True,
-        # This focused fixture stubs the required M1 capability gate; source
-        # identity remains absent independently.
-        "source_identity": False,
-        "automatic_domain": True,
-        "document_up": True,
-    }]
-    assert acknowledged == [request]
-    assert ui.messages == []
-
-
 def test_a_refused_automatic_insert_is_not_retried_every_tick(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -4501,8 +4160,8 @@ def test_a_refused_automatic_insert_is_not_retried_every_tick(
 
     monkeypatch.setattr(module.wglink_core, "insert", refuse)
 
-    module._on_watch_tick()
-    module._on_watch_tick()
+    _carry_handoff(module)
+    _carry_handoff(module)
 
     assert attempts == [str(bundle)]
     assert not marker.exists()
@@ -4547,81 +4206,6 @@ def _refusing_handoff(monkeypatch, module, tmp_path: Path) -> Path:
     monkeypatch.setattr(module.wglink_core, "insert", refuse)
     monkeypatch.setattr(module.wglink_core, "update", refuse)
     return marker
-
-
-def test_a_refused_handoff_does_not_starve_a_pending_return_request(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """The handoff channel runs first; a refusal must not own every later tick.
-
-    ``_apply_pending_handoff`` reported the same "yes, handled" for a real
-    attempt and for the suppression that follows one, and ``_on_watch_tick``
-    returned on both. WG's next Ask for model then reached a dispatcher that
-    had already left, silently, for the rest of the session -- and the refusal
-    the user saw named none of that.
-    """
-
-    panels = _Panels()
-    ui = _UI(panels, _Definitions(reserve_ids=False))
-    app = _Application(ui)
-    app.activeProduct = types.SimpleNamespace(objectType="adsk::fusion::Design", rootComponent=types.SimpleNamespace(
-        objectType="adsk::fusion::Component"))
-    app.activeProduct.activeEditObject = app.activeProduct.rootComponent
-    app.activeDocument = types.SimpleNamespace(name="Tritonia V")
-    module = _load_instance(monkeypatch, "WGLink_refusal_starves_return", ui, app)
-    _claim_in_place(monkeypatch, module)
-    marker = _refusing_handoff(monkeypatch, module, tmp_path)
-
-    request = types.SimpleNamespace(
-        design_id="wgd-a",
-        document_id="fusion:doc-a",
-        instance_id="instance-a",
-        expected_return_state_hash="sha256:state-a",
-        request_id="request-a",
-        operation_id="request-a",
-        delivery_sequence=1,
-    )
-    monkeypatch.setattr(module, "_pending_return_request", lambda: request)
-    monkeypatch.setattr(module, "_active_document_id", lambda: "fusion:doc-a")
-    monkeypatch.setattr(module, "_document_links", lambda *_a, **_k: [{
-        "instance_id": "instance-a",
-        "design_id": "wgd-a",
-        "bundle_path": str(tmp_path / "elsewhere" / "other.wglink"),
-        "export_id": "wge_1",
-        "document_signature_hash": "sha256:state-a",
-    }])
-    # This test's subject is tick dispatch, not the state guard: the model has
-    # not moved, so the guard's fresh measurement agrees with the token WG
-    # holds. The guard itself has its own tests against a real document.
-    _unmoved_live_state(monkeypatch, module, "sha256:state-a")
-    monkeypatch.setattr(module.wglink_workspace, "return_folder", lambda: tmp_path)
-    sent: list[dict[str, object]] = []
-    monkeypatch.setattr(
-        module.wglink_send, "send", lambda _app, options, **_k: sent.append(options)
-    )
-    acknowledged: list[object] = []
-    monkeypatch.setattr(
-        module.wglink_handoff, "acknowledge_return_request", acknowledged.append
-    )
-
-    module._on_watch_tick()
-    # The refusal took the first tick, so the request is still waiting.
-    assert sent == []
-
-    module._on_watch_tick()
-
-    assert [options["request_id"] for options in sent] == ["request-a"]
-    assert acknowledged == [request]
-    # The refused handoff is still refused and still on disk, and the user was
-    # told about it exactly once -- that suppression is the correct half.
-    assert not marker.exists()
-    assert [title for title, _text in ui.messages] == [
-        "Waveguide Generator",
-    ]
-
-
-
-
 
 
 def test_a_start_that_fails_partway_rolls_back_panel_and_lease(
@@ -5124,131 +4708,6 @@ def test_an_insert_crossing_its_ttl_is_refused_at_the_first_write(
     assert "expired" in ui.messages[0][1].lower()
 
 
-def test_a_per_request_return_request_runs_in_its_session_and_is_consumed(
-    monkeypatch, tmp_path: Path
-) -> None:
-    module, ui = _design_module(monkeypatch, "WGLink_per_request_return")
-    ipc, _bundles = _per_request_folders(monkeypatch, module, tmp_path)
-    _publish_like_wg(
-        ipc,
-        ".fusion-return-request.json",
-        ".fusion-return-requests",
-        "req-r1",
-        1,
-        {
-            "target": "fusion360",
-            "sessionId": module._watch_session_id,
-            "designId": "wgd-a",
-            "documentId": "fusion:doc-a",
-            "instanceId": "instance-a",
-            "expectedReturnStateHash": "sha256:state-a",
-        },
-    )
-    monkeypatch.setattr(module, "_active_document_id", lambda: "fusion:doc-a")
-    monkeypatch.setattr(module, "_document_links", lambda *_a, **_k: [{
-        "design_id": "wgd-a", "instance_id": "instance-a",
-        "document_signature_hash": "sha256:state-a",
-    }])
-    _unmoved_live_state(monkeypatch, module, "sha256:state-a")
-    monkeypatch.setattr(module.wglink_workspace, "return_folder", lambda: tmp_path / "wgreturn")
-    monkeypatch.setattr(module.wglink_workspace, "capture_document", lambda: False)
-    sent: list[dict[str, object]] = []
-    monkeypatch.setattr(module.wglink_send, "send", lambda _app, options, **_k: sent.append(options))
-
-    assert module._apply_pending_return_request() == module.HANDLED
-    assert module._apply_pending_return_request() == module.IDLE
-
-    assert [options["request_id"] for options in sent] == ["req-r1"]
-    # This WG does not advertise sourceIdentity, so the return declares nothing.
-    assert sent[0]["source_identity"] is False
-    assert list((ipc / ".fusion-return-requests").iterdir()) == []
-    assert ui.messages == []
-
-
-def test_a_return_request_from_an_old_wg_is_refused_before_export(
-    monkeypatch, tmp_path: Path
-) -> None:
-    module, ui = _design_module(monkeypatch, "WGLink_old_wg_return")
-    ipc, _bundles = _per_request_folders(monkeypatch, module, tmp_path)
-    (ipc / "wg-capabilities.json").write_text(
-        json.dumps({
-            "schemaVersion": 1,
-            "solveCommandDelivery": 4,
-            "fusionRequestDelivery": 3,
-        }),
-        encoding="utf-8",
-    )
-    _publish_like_wg(
-        ipc,
-        ".fusion-return-request.json",
-        ".fusion-return-requests",
-        "req-old-wg",
-        1,
-        {
-            "target": "fusion360",
-            "sessionId": module._watch_session_id,
-            "designId": "wgd-a",
-            "documentId": "fusion:doc-a",
-            "instanceId": "instance-a",
-            "expectedReturnStateHash": "sha256:state-a",
-        },
-    )
-    monkeypatch.setattr(module, "_active_document_id", lambda: "fusion:doc-a")
-    monkeypatch.setattr(module, "_document_links", lambda *_a, **_k: [{
-        "design_id": "wgd-a", "instance_id": "instance-a",
-    }])
-    _unmoved_live_state(monkeypatch, module, "sha256:state-a")
-    monkeypatch.setattr(module.wglink_workspace, "return_folder", lambda: tmp_path)
-    sent: list[object] = []
-    monkeypatch.setattr(module.wglink_send, "send", lambda *_a, **_k: sent.append(True))
-
-    assert module._apply_pending_return_request() == module.HANDLED
-
-    assert sent == []
-    assert "needs updating" in ui.messages[0][1]
-
-
-def test_a_return_wg_asked_for_declares_source_identity_when_wg_reads_it(
-    monkeypatch, tmp_path: Path
-) -> None:
-    module, _ui = _design_module(monkeypatch, "WGLink_identity_return")
-    ipc, _bundles = _per_request_folders(monkeypatch, module, tmp_path)
-    (ipc / "wg-capabilities.json").write_text(json.dumps({
-        "schemaVersion": 1, "solveCommandDelivery": 4, "fusionRequestDelivery": 3,
-        "sourceIdentity": 1,
-        "automaticDomain": 1, "meshSizing": 1, "documentUp": 1,
-    }))
-    _publish_like_wg(
-        ipc,
-        ".fusion-return-request.json",
-        ".fusion-return-requests",
-        "req-identity",
-        1,
-        {
-            "target": "fusion360",
-            "sessionId": module._watch_session_id,
-            "designId": "wgd-a",
-            "documentId": "fusion:doc-a",
-            "instanceId": "instance-a",
-            "expectedReturnStateHash": "sha256:state-a",
-        },
-    )
-    monkeypatch.setattr(module, "_active_document_id", lambda: "fusion:doc-a")
-    monkeypatch.setattr(module, "_document_links", lambda *_a, **_k: [{
-        "design_id": "wgd-a", "instance_id": "instance-a",
-        "document_signature_hash": "sha256:state-a",
-    }])
-    _unmoved_live_state(monkeypatch, module, "sha256:state-a")
-    monkeypatch.setattr(module.wglink_workspace, "return_folder", lambda: tmp_path / "wgreturn")
-    monkeypatch.setattr(module.wglink_workspace, "capture_document", lambda: False)
-    sent: list[dict[str, object]] = []
-    monkeypatch.setattr(module.wglink_send, "send", lambda _app, options, **_k: sent.append(options))
-
-    assert module._apply_pending_return_request() == module.HANDLED
-
-    assert [options["source_identity"] for options in sent] == [True]
-
-
 def test_a_redelivered_update_already_applied_is_reconciled_before_the_baseline_check(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -5508,8 +4967,8 @@ def test_a_claim_an_interrupted_session_left_is_settled_once_and_never_run(
 ) -> None:
     """A claim is hidden from every listing, so it used to stay forever.
 
-    The first tick of a session reads each one against the document -- a read
-    only -- and removes it. Nothing is run again, whatever it finds.
+    The first explicit work of a session (start-up, a command's follow-up)
+    reads each one against the document -- a read only -- and removes it. Nothing is run again, whatever it finds.
     """
 
     module, ui = _design_module(monkeypatch, f"WGLink_leftover_{outcome}")
@@ -5534,8 +4993,8 @@ def test_a_claim_an_interrupted_session_left_is_settled_once_and_never_run(
     monkeypatch.setattr(module.wglink_core, "update", _recording(mutations))
     monkeypatch.setattr(module.wglink_core, "insert", _recording(mutations))
 
-    module._on_watch_tick()
-    module._on_watch_tick()
+    module._after_command()
+    module._after_command()
 
     assert mutations == []
     assert not left.marker_path.exists()
@@ -5545,42 +5004,6 @@ def test_a_claim_an_interrupted_session_left_is_settled_once_and_never_run(
     assert {"channel": "handoff", "requestId": "req-1", "outcome": outcome} in (
         status["diagnostics"]["recentOutcomes"]
     )
-
-
-def test_a_request_from_an_older_wg_is_never_run_and_asks_once_for_an_update(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """Decision 4: no negotiation with an older peer, and no silent drop."""
-
-    module, ui = _design_module(monkeypatch, "WGLink_old_wg_refused")
-    ipc, bundles = _per_request_folders(monkeypatch, module, tmp_path)
-    (ipc / "wg-capabilities.json").write_text(json.dumps({
-        "schemaVersion": 1, "solveCommandDelivery": 2, "fusionRequestDelivery": 2,
-    }))
-    bundle = bundles / "horn.wglink"
-    bundle.mkdir()
-    (ipc / ".fusion-handoff.json").write_text(json.dumps({
-        "schemaVersion": 1,
-        "target": "fusion360",
-        "bundlePath": str(bundle),
-        "bundleId": "wgb_2",
-        "exportId": "wge_2",
-        "sequence": 2,
-    }))
-    monkeypatch.setattr(module, "_fusion_snapshot", _shared_snapshot)
-    monkeypatch.setattr(module, "_owns_active_ipc_lease", lambda: True)
-    mutations: list[object] = []
-    monkeypatch.setattr(module.wglink_core, "update", _recording(mutations))
-    monkeypatch.setattr(module.wglink_core, "insert", _recording(mutations))
-
-    module._on_watch_tick()
-    module._on_watch_tick()
-
-    assert mutations == []
-    assert [title for title, _text in ui.messages] == ["Waveguide Generator cannot read this request"]
-    assert "Update Waveguide Generator" in ui.messages[0][1]
-    # The older WG's file is its own; this add-in neither runs nor deletes it.
-    assert (ipc / ".fusion-handoff.json").exists()
 
 
 def test_solve_in_wg_refuses_a_wg_that_does_not_read_version_3(
@@ -5720,16 +5143,6 @@ def test_a_file_claim_for_another_document_is_retained_not_discarded(
     module._settle_file_claims(list(module._deferred_file_claims), _shared_snapshot())
     assert not left.marker_path.exists()
     assert module._recent_outcomes[-1]["outcome"] == "discarded"
-
-
-
-def test_file_watch_event_ignores_a_queued_event_after_lease_loss(monkeypatch) -> None:
-    module, _ui = _design_module(monkeypatch, "WGLink_file_lease_lost")
-    monkeypatch.setattr(module, "_owns_active_ipc_lease", lambda: False)
-    ran = []
-    monkeypatch.setattr(module, "_on_watch_tick", lambda: ran.append("tick"))
-    module.WatchEventHandler().notify(None)
-    assert ran == []
 
 
 def test_file_handoff_waits_when_no_workspace_is_selected(monkeypatch, tmp_path: Path) -> None:

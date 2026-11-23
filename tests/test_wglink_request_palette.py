@@ -45,6 +45,8 @@ def _following(monkeypatch, tmp_path: Path, name: str, operation: str = "solve",
     _advertise_acks(fixture.ipc)
     _advertise_status(fixture.ipc)
     _run(fixture.module, operation)
+    # The command's own follow-up (refresh and status) runs before anything else.
+    _deliver_followups(fixture.module, fixture.app)
     [request] = _inbox(fixture.ipc)
     fixture.request = request
     fixture.request_id = request["operationId"]
@@ -376,6 +378,9 @@ def test_a_restart_resumes_the_request_without_sending_it_again(monkeypatch, tmp
     try:
         resumed = second._requests.current()
         assert resumed["requestId"] == fixture.request_id
+        # The WG handoff poll (every 2 s) is armed at start-up as well.
+        timers = [(delay, function) for delay, function in timers
+                  if function is not second._poll_wg_requests_due]
         assert [delay for delay, _function in timers] == [0.0]
         palette = fixture.ui.palettes.items["hornlab_wglink_requests"]
         assert palette.isVisible is True
@@ -765,6 +770,8 @@ def test_a_quiet_request_resumes_at_start_up_without_opening_the_palette(
     try:
         assert second._requests.current()["requestId"] == fixture.request_id
         assert fixture.ui.palettes.items == {}  # not opened by itself
+        timers = [(delay, function) for delay, function in timers
+                  if function is not second._poll_wg_requests_due]
         assert [delay for delay, _function in timers] == [0.0]  # still looked at, slowly
     finally:
         second.stop(None)

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Automatic coordination is retired: no four-second watch tick, no standby
+  promotion, and WG-initiated return requests are never run. The add-in acts
+  only when a command runs (its own, or WG's Send to CAD). An old
+  `automatic_coordination` setting is ignored (start-up logs that it can be
+  deleted); the heartbeat always reports `automaticCoordination: false` and no
+  longer carries `watchIntervalSeconds`.
 - The head-less `audit`, `relink` and `set_link_name` calls are retired. The
   refusals that pointed at them now say what to do in Fusion or WG instead
   (move the model back into WG's CAD exchange folder or send it to CAD again,

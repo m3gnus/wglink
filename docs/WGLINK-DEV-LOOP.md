@@ -23,8 +23,8 @@ python scripts/dev_sync_wglink.py --status
 `--status` compares the installed file hash with this checkout and prints the
 commit reported by the running add-in, when Fusion has published status. Check
 that the installed hash matches and that the running commit is the new commit
-after restarting Waveguide Generator. With automatic coordination off, status is published
-at startup and after commands; there is no periodic tick. `--watch` re-syncs
+after restarting Waveguide Generator. Status is published at startup and after
+commands; there is no periodic tick. `--watch` re-syncs
 on every save.
 
 For a WG development data folder, install from that WG once with
@@ -47,15 +47,14 @@ exactly one registration at exactly one path.
 
 `WGLink.py` owns the UI and main-thread request service. `wglink_inbox.py`
 handles WG capabilities, Send/Solve request writes and acknowledgement reads;
-`wglink_handoff.py` handles explicit Insert/Update and return requests;
+`wglink_handoff.py` handles explicit Insert/Update handoffs;
 `wglink_status.py` writes `.fusion-status.json`. The old `wglink_watch.py`
 and export watcher are removed. Exports are no longer watched: the user presses
 Send, and new WG exports require an explicit Insert/Update command or handoff.
-The optional tick services explicit file requests and publishes status. With it
-off, explicit WG handoffs use the follow-up event; return requests remain untouched.
-Press **Send to WG** in Fusion to bring its model back to WG.
+Explicit WG handoffs use the follow-up event; WG-initiated return requests are
+retired. Press **Send to WG** in Fusion to bring its model back to WG.
 
-Insert, Update, WG handoffs and return requests require advertised
+Insert, Update and WG handoffs require advertised
 `fusionRequestDelivery >= 3` under capability schema 1. Send and Solve also
 require `solveCommandDelivery >= 4`. Test both the older-version refusal and
 Fusion-bound delivery with WG's request consumer off; product version strings are ignored.
@@ -68,17 +67,15 @@ re-pinning steps, are in the implementation guide's packaged-pair section.
 Waveguide Generator exchanges requests and acknowledgements through files; there is no HTTP
 session to restart or inspect.
 
-With `automatic_coordination` explicitly set to `true`, the add-in republishes
-`.fusion-status.json` in WG's IPC folder on every four-second watch tick on
-Fusion's main thread. The default is off, so startup and explicit commands
-publish status without a watch tick. A separate two-second file-only poll picks
-up explicit WG **Send to CAD** requests in this default state, and their completion
-publishes status. Empty inbox polls make no Fusion calls and publish nothing. Under `diagnostics` an enabled tick
-reports its cost:
+Start-up and explicit commands publish `.fusion-status.json` in WG's IPC
+folder; there is no watch tick (the retired `automatic_coordination` setting is
+ignored). A two-second file-only poll picks up explicit WG **Send to CAD**
+requests, and their completion publishes status. Empty inbox polls make no
+Fusion calls and publish nothing. Under `diagnostics` each publication reports
+the cost of the snapshot it published:
 
 ```json
 "diagnostics": {
-  "watchIntervalSeconds": 4.0,
   "lastTickMs": {
     "resolve_links_ms": 12.4,
     "geometry_state_ms": 0.3,
@@ -92,9 +89,9 @@ reports its cost:
 ```
 
 `geometry_state_ms` is the export-scope walk and body fingerprint — the work
-Send does short of writing STEP, and the only part of a tick that evaluates
+Send does short of writing STEP, and the only part of a snapshot that evaluates
 geometry rather than reading a property. `geometry_state` says which of four
-things the tick did:
+things the snapshot did:
 
 | | |
 |---|---|
@@ -145,7 +142,7 @@ error, and 2 if no result arrived in time.
   timeline changes and `isModified` changes stay zero, then publishes a real
   new-document handoff and waits for the normal registered timer/event path to
   insert it and report its exact outcome. It closes the scratch document without
-  saving and checks the original document again. Run with coordination off:
+  saving and checks the original document again. Run it as:
 
       python scripts/fusion_dev_test.py --ipc <ipc> --scenario wg-send-handoff --bundle <completed.wglink>
 

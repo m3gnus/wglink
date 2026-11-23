@@ -684,6 +684,9 @@ def test_a_request_wg_leaves_untaken_is_shown_in_the_palette_under_its_command(
     monkeypatch.setattr(module.wglink_inbox, "SOLVE_PICKUP_NOTICE_SECONDS", 0.0)
 
     _run(module, operation)
+    # The command's own follow-up (refresh and status) runs first.
+    _deliver_followups(module, fixture.app)
+    reads.clear()
     palette = _palette(fixture)
     palette.load()
     [(delay, _function)] = fixture.timers
@@ -731,6 +734,7 @@ def test_a_pickup_check_held_behind_a_command_runs_when_it_ends(monkeypatch, tmp
     monkeypatch.setattr(module, "_followup_app", fixture.app)
 
     _run(module, "send")
+    _deliver_followups(module, fixture.app)  # the command's own follow-up
     palette = _palette(fixture)
     palette.load()
     module._command_busy = True
@@ -1089,7 +1093,7 @@ def test_a_held_earlier_answer_is_never_migrated_as_unanswered(monkeypatch, tmp_
     assert len(_outbox(fixture.ipc)) == 1
 
 
-@pytest.mark.parametrize("coordination", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("coordination", [False, True], ids=["old-off", "old-on"])
 def test_file_only_startup_never_contacts_an_advertised_endpoint(monkeypatch, tmp_path: Path, coordination: bool) -> None:
     import socket
     import threading
@@ -1108,12 +1112,10 @@ def test_file_only_startup_never_contacts_an_advertised_endpoint(monkeypatch, tm
     before = set(threading.enumerate())
     module.run(None)
     try:
-        if module._watch_handler is not None:
-            module._watch_handler.notify(None)
         assert module._owned
-        assert set(fixture.app.events) == ({module.FOLLOWUP_EVENT_ID, module.WATCH_EVENT_ID}
-                                          if coordination else {module.FOLLOWUP_EVENT_ID})
-        assert all(thread.name == "WGLinkFileRequests" for thread in set(threading.enumerate()) - before)
+        # The retired coordination setting changes nothing.
+        assert set(fixture.app.events) == {module.FOLLOWUP_EVENT_ID}
+        assert set(threading.enumerate()) - before == set()
         assert not (fixture.ipc / ".wglink-installation.json").exists()
     finally:
         module.stop(None)

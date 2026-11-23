@@ -614,40 +614,6 @@ def test_leftover_claims_are_listed_with_what_reconciliation_reads(
     assert wglink_handoff.leftover_claims(ipc) == []
 
 
-# -- an older WG is named, not guessed at ------------------------------------------
-
-
-@pytest.mark.parametrize("kind", [RETURNS, HANDOFFS])
-def test_requests_from_an_older_wg_are_reported(
-    kind: str, ipc: Path, bundles: Path
-) -> None:
-    OldWG(ipc, bundles).publish(kind, 1)
-
-    found = wglink_handoff.outdated_wg_requests(ipc)
-
-    folder, slot = KINDS[kind]
-    assert found == [slot, f"{folder}/old-req-{kind}-1.json"]
-
-
-def test_old_files_beside_a_version_3_advertisement_are_still_an_older_wgs(
-    ipc: Path, bundles: Path
-) -> None:
-    """After a downgrade the advertisement can still say 3.
-
-    A WG that speaks version 3 removes such files at its start, before it
-    advertises, so these were written since -- by an older WG, which never
-    rewrites the capability file.
-    """
-
-    OldWG(ipc, bundles).publish(HANDOFFS, 1)
-    _write(ipc / CAPABILITIES, ADVERTISED)
-
-    assert wglink_inbox.wg_speaks_delivery_version(ipc) is True
-    assert wglink_handoff.outdated_wg_requests(ipc) == [
-        ".fusion-handoff.json", ".fusion-handoffs/old-req-handoff-1.json",
-    ]
-
-
 # -- what the reader hands the dispatcher ---------------------------------------
 
 

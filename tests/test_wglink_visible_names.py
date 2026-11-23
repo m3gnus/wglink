@@ -67,8 +67,6 @@ def test_registration_command_and_attribute_ids_stay_compatible():
     for literal in (
         'Path.home() / ".hornlab" / "WGLink" / "settings.json"',
         '"hornlab_wglink_manage"',
-        'f"hornlab_wglink_file_requests_{_watch_session_id}"',
-        'f"hornlab_wglink_owner_candidate_{_watch_session_id}"',
         'f"hornlab_wglink_followup_{_watch_session_id}"',
         '"_hornlab_wglink_ipc_owner_runtime_v1"',
     ):
@@ -84,8 +82,6 @@ def test_dialogs_notifications_and_error_literals_have_no_old_display_name():
     expected = Counter({
         ("WGLink.py", "WGLink"): 1,  # settings directory
         ("WGLink.py", "WGLinkPickupCheck"): 1,
-        ("WGLink.py", "WGLinkOwnerCandidate"): 1,
-        ("WGLink.py", "WGLinkFileRequests"): 1,
         ("wglink_core.py", "WGLink"): 1,  # persisted attribute group
         ("wglink_launcher.py", "WGLinkOwnerProbe"): 1,
         ("wglink_launcher.py", "WGLinkBackendAdmission"): 1,
@@ -132,7 +128,6 @@ def test_addin_operations_are_distinct_from_the_wg_app():
     for phrase in (
         "Starting the Waveguide Generator add-in",
         "Stopping the Waveguide Generator add-in",
-        "Promoting the Waveguide Generator add-in's standby registration",
         "another registration of the Waveguide Generator add-in",
         "The Waveguide Generator add-in finished updating the linked model.",
         "Stop and Run WGLink in Scripts and Add-Ins",

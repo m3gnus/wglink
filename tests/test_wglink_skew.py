@@ -195,44 +195,7 @@ def test_handoffs_apply_and_are_consumed_without_wgs_solve_consumer(
     assert fixture.ui.messages == [] and _inbox(fixture.ipc) == []
 
 
-@pytest.mark.parametrize("missing_feature", [None, "automaticDomain", "documentUp", "meshSizing"])
-def test_return_request_needs_manifest_features_but_not_wgs_solve_consumer(
-    monkeypatch, tmp_path: Path, missing_feature: str | None
-) -> None:
-    fixture = _transfer(monkeypatch, tmp_path, "WGLink_return_fusion_delivery", advertised=None)
-    module = fixture.module
-    if missing_feature is not None:
-        capabilities = fixture.ipc / "wg-capabilities.json"
-        payload = json.loads(capabilities.read_text())
-        del payload[missing_feature]
-        capabilities.write_text(json.dumps(payload))
-    _publish_like_wg(fixture.ipc, "", ".fusion-return-requests", "return-channel", 1, {
-        "target": "fusion360", "sessionId": module._watch_session_id,
-        "designId": "wgd-a", "documentId": "fusion:doc-a", "instanceId": "instance-a",
-        "expectedReturnStateHash": "sha256:state-b",
-    })
-    monkeypatch.setattr(module, "_active_document_id", lambda: "fusion:doc-a")
-    monkeypatch.setattr(module, "_document_links", lambda: [{"design_id": "wgd-a", "instance_id": "instance-a"}])
-    monkeypatch.setattr(module.wglink_workspace, "return_folder", lambda: fixture.bundle.parent)
-    monkeypatch.setattr(module.wglink_workspace, "capture_document", lambda: False)
-    sent = []
-    monkeypatch.setattr(module.wglink_send, "send", lambda _app, options, **_k: sent.append(options))
-
-    assert module._apply_pending_return_request() == module.HANDLED
-
-    assert list((fixture.ipc / ".fusion-return-requests").iterdir()) == []
-    assert _inbox(fixture.ipc) == []
-    if missing_feature is not None:
-        assert sent == [] and module._request_trace["outcome"] == "refused"
-        assert ("too old for Fusion-side mesh settings" if missing_feature == "meshSizing" else "needs updating") in fixture.ui.messages[-1][1]
-        return
-    assert [options["request_id"] for options in sent] == ["return-channel"]
-    assert sent[0]["automatic_domain"] is True and sent[0]["document_up"] is True
-    assert module._request_trace["outcome"] == "applied"
-    assert fixture.ui.messages == []
-
-
-def test_tick_never_reads_export_manifests_or_offers_a_newer_export(
+def test_a_command_follow_up_never_reads_export_manifests_or_offers_a_newer_export(
     monkeypatch, tmp_path: Path
 ) -> None:
     fixture = _transfer(monkeypatch, tmp_path, "WGLink_exports_unobserved")
@@ -247,7 +210,7 @@ def test_tick_never_reads_export_manifests_or_offers_a_newer_export(
     }
     monkeypatch.setattr(module, "_fusion_snapshot", lambda: snapshot)
     monkeypatch.setattr(module, "_settle_claims", lambda _snapshot: None)
-    monkeypatch.setattr(module, "_service_geometry_refresh", lambda: None)
+    monkeypatch.setattr(module, "_service_geometry_refresh", lambda **_kwargs: None)
     original = Path.read_text
     reads = []
 
@@ -259,24 +222,12 @@ def test_tick_never_reads_export_manifests_or_offers_a_newer_export(
     changed = []
     monkeypatch.setattr(module.wglink_core, "update", lambda *_a, **_k: changed.append(1))
     for _ in range(3):
-        module._on_watch_tick()
+        module._after_command()
 
     assert changed == [] and fixture.ui.messages == []
     assert bundle / "wglink.json" not in reads
     assert not hasattr(module, "_watcher")
     assert not hasattr(module, "_apply_announced_updates")
-
-
-def test_file_request_errors_name_the_current_service(monkeypatch, tmp_path: Path) -> None:
-    fixture = _transfer(monkeypatch, tmp_path, "WGLink_file_request_error")
-    module = fixture.module
-    reported = []
-    monkeypatch.setattr(module, "_on_watch_tick", lambda: (_ for _ in ()).throw(RuntimeError("request read failed")))
-    monkeypatch.setattr(module, "_report_error", lambda action, title, exc: reported.append((action, title, str(exc))))
-
-    module.WatchEventHandler().notify(None)
-
-    assert reported == [("Servicing WG file requests", "Waveguide Generator", "request read failed")]
 
 
 @pytest.mark.parametrize('operation', ['send', 'solve'])

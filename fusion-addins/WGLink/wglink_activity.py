@@ -42,8 +42,6 @@ from typing import TypeVar
 #: so work is attributed to the command that asked for it, not merely to "a
 #: command"; the bare spelling stays valid for a caller that cannot name one.
 CAUSE_COMMAND = "command"
-#: The periodic watcher tick.
-CAUSE_TICK = "tick"
 #: Add-in start-up and shutdown, which are bounded and happen once.
 CAUSE_STARTUP = "startup"
 CAUSE_SHUTDOWN = "shutdown"
@@ -51,9 +49,6 @@ CAUSE_SHUTDOWN = "shutdown"
 #: replay, once per claim. Bounded like start-up, and counted apart from it so a
 #: run can say exactly how much of its start-up work was this.
 CAUSE_CLAIM_SETTLEMENT = "claim-settlement"
-#: A standby registration promoting itself after the owner's lease lapsed. Its
-#: candidate thread's timer starts it, so it is a finding between commands.
-CAUSE_PROMOTION = "promotion"
 #: No cause was declared. Deliberately not a synonym for ``command``.
 CAUSE_UNATTRIBUTED = "unattributed"
 
@@ -234,11 +229,9 @@ def carrying(function: Callable[..., object]) -> Callable[..., object]:
 
 __all__ = [
     "CAUSE_CLAIM_SETTLEMENT",
-    "CAUSE_PROMOTION",
     "CAUSE_COMMAND",
     "CAUSE_SHUTDOWN",
     "CAUSE_STARTUP",
-    "CAUSE_TICK",
     "CAUSE_UNATTRIBUTED",
     "UNNAMEABLE",
     "DOCUMENT_SIGNATURE",

@@ -132,7 +132,6 @@ _panel = None
 # shared UI during shutdown, because an expired owner may already be replaced.
 _owned = False
 
-WATCH_INTERVAL_SECONDS = 4.0
 _installed_source_cache: dict[str, object] | None = None
 _geometry_state_cache: dict[str, object] | None = None
 # At most one pending geometry refresh per add-in instance. A refresh is asked
@@ -160,9 +159,10 @@ _geometry_refresh_pending: dict[str, str | None] | None = None
 GEOMETRY_REFRESH_RETRY_SECONDS = 60.0
 _GEOMETRY_REFRESH_ATTEMPTS_TRACKED = 64
 _geometry_refresh_attempts: dict[str, float] = {}
-OWNER_LEASE_SECONDS = WATCH_INTERVAL_SECONDS * 3
-WATCH_EVENT_ID = f"hornlab_wglink_file_requests_{_watch_session_id}"
-_candidate_event_id = f"hornlab_wglink_owner_candidate_{_watch_session_id}"
+# How long an owner lease from an older registration in this Fusion process
+# (one that still renewed it on a four-second tick) stays valid without renewal.
+# This add-in's own lease is committed without a clock (see _activate_ipc_lease).
+OWNER_LEASE_SECONDS = 12.0
 
 # Executable add-in modules are registration-local. This deliberately tiny
 # data-only broker is the one shared object: it serializes which registration
@@ -180,14 +180,8 @@ _ipc_owner_runtime = sys.modules.setdefault(_RUNTIME_MODULE_NAME, _runtime_candi
 if not hasattr(_ipc_owner_runtime, "watch_event_id"):
     _ipc_owner_runtime.watch_event_id = None
 
-_watch_event = None
-_watch_handler = None
-_watch_stop: threading.Event | None = None
-_watch_thread: threading.Thread | None = None
-_candidate_event = None
-_candidate_handler = None
-_candidate_stop: threading.Event | None = None
-_candidate_thread: threading.Thread | None = None
+# The custom event an expired older owner registered, unregistered by the
+# registration that replaces it.
 _replaced_watch_event_id: str | None = None
 # Set while a WGLink command runs. The heartbeat keeps ticking, but the handler
 # refuses to raise a prompt over a command that is mid-execution.
@@ -196,18 +190,13 @@ _command_busy = False
 # this Fusion session instead of showing the same error every four seconds. A
 # later Send carries a new export id and is attempted normally.
 _handoff_attempted_id: str | None = None
-# A refused return request also remains on disk. Suppress repeated attempts for
-# that exact request while allowing a later request id through normally.
-_return_request_attempted_id: str | None = None
 # The WG round trip this add-in last worked on, and which attempt that was,
 # published in the heartbeat's diagnostics. One correlation id per round trip:
 # WG's operation id for its own requests (the export id for a handoff from a
 # WG that predates them), the command id for a solve command.
 _request_trace: dict[str, str] | None = None
-# Whether this session has settled the claims an interrupted one left behind,
-# and whether it has told the user WG is too old to exchange requests with.
+# Whether this session has settled the claims an interrupted one left behind.
 _claims_swept = False
-_wg_outdated_noticed = False
 # Outcomes the per-request trace would overwrite within one tick -- a request
 # dropped as superseded, a leftover claim settled -- kept for the heartbeat's
 # ``diagnostics.recentOutcomes``, newest last. Registration-local: newest 16
@@ -229,22 +218,18 @@ _RECENT_OUTCOMES_LIFETIME_SECONDS = 30 * 60
 _deferred_file_claims: list[object] = []
 _legacy_claims_pending = True
 
-# -- the activation boundary (STEP2 section 4) ---------------------------------
+# -- coordination ---------------------------------------------------------------
 #
-# One gate, read once when this registration starts, and checked where each
-# engine starts -- never threaded through the tick. On, WGLink coordinates as
-# it always has: the four-second watch tick and owner-candidate promotion.
-# Off, neither starts or registers. Explicit Send to CAD requests still run
-# as commands; an empty inbox never wakes Fusion or inspects its document.
+# The add-in acts only when a command runs: one of its own, or WG's Send to CAD,
+# which a file-only poll of WG's handoff inbox carries (_poll_wg_requests_due).
+# The former opt-in automatic coordination (a four-second watch tick, owner
+# promotion and WG-initiated return requests) is retired. An old settings file
+# that still sets ``automatic_coordination`` is read harmlessly: the key is
+# ignored and start-up logs that once.
 #
-# The gate is off by default. The owner may enable it with a JSON boolean in
-# WGLink's own settings file (``SETTINGS_PATH``); Fusion does not inherit a
-# shell's environment:
-#
-#     {"automatic_coordination": true}
-#
-# Missing and invalid values stay off. Restart Fusion (or the add-in) for a
-# change to take effect.
+# The heartbeat keeps publishing this record in ``diagnostics.activation``
+# (WG reads it to tell an inbox-transfer add-in from an older one, and to know
+# that changes are reported only after a command): always command-driven.
 ACTIVATION_SETTING = "automatic_coordination"
 _activation: dict[str, object] = {
     "automaticCoordination": False,
@@ -313,7 +298,7 @@ def _expire_recent_outcomes(now: float | None = None) -> None:
 
 
 def _modal(text: str | BaseException, title: str) -> None:
-    """A message box shown from the watch tick, which no tick may run inside."""
+    """A message box shown outside a command; nothing may run behind it."""
 
     global _command_busy
     _command_busy = True
@@ -328,21 +313,20 @@ def _release_command_busy() -> None:
 
     The only way the flag is cleared. Work deferred behind a busy holder --
     a pickup check or a command's follow-up -- is queued rather
-    than dropped, and nothing but this re-raises it: the tick does not drain
-    follow-ups, and with coordination off there is no tick.
+    than dropped, and nothing but this re-raises it: there is no tick to
+    drain follow-ups.
     """
 
     global _command_busy
     _command_busy = False
     _command_finished()
 
-# What one IPC channel did for a single watch tick. The distinction exists
-# because suppressing a repeat error is not the same as doing work: a refused
-# handoff keeps its marker and its export id for the whole Fusion session, so a
-# channel that reported "handled" on every later tick monopolised the
-# dispatcher and starved the return-request and survey channels behind it.
+# What one IPC channel did for a single pass. The distinction exists because
+# suppressing a repeat error is not the same as doing work: a refused handoff
+# keeps its marker and its export id for the whole Fusion session, and a pass
+# that reported "handled" for it every time would never go idle.
 IDLE = "idle"  # nothing was pending on this channel
-HANDLED = "handled"  # the channel used this tick -- later channels wait
+HANDLED = "handled"  # the channel did work on this pass
 SUPPRESSED = "suppressed"  # already reported, no work done -- carry on
 
 # A request runs once and is then spent: nothing in Fusion retries it, and
@@ -419,25 +403,13 @@ def _activate_ipc_lease() -> bool:
         if _ipc_owner_runtime.owner != _watch_session_id:
             return False
         _ipc_owner_runtime.phase = "active"
-        # The watch thread renews the lease, and only it. With coordination off
-        # there is no such thread, so the lease is committed without a clock:
-        # an owner in this process holds it until its own stop() releases it,
-        # and a second registration waits rather than taking over an owner
-        # that is merely idle. Every registration's expiry test reads
-        # ``now - renewed_at``, which never exceeds the timeout for infinity.
-        _ipc_owner_runtime.renewed_at = _lease_now() if _coordinating() else math.inf
-        _ipc_owner_runtime.watch_event_id = WATCH_EVENT_ID
-        return True
-
-
-def _renew_ipc_lease() -> bool:
-    with _ipc_owner_runtime.lock:
-        if (
-            _ipc_owner_runtime.owner != _watch_session_id
-            or _ipc_owner_runtime.phase != "active"
-        ):
-            return False
-        _ipc_owner_runtime.renewed_at = _lease_now()
+        # Committed without a clock: an owner in this process holds the lease
+        # until its own stop() releases it, and a second registration waits
+        # rather than taking over an owner that is merely idle. Every
+        # registration's expiry test reads ``now - renewed_at``, which never
+        # exceeds the timeout for infinity.
+        _ipc_owner_runtime.renewed_at = math.inf
+        _ipc_owner_runtime.watch_event_id = None
         return True
 
 
@@ -651,29 +623,6 @@ def _save_settings(settings: dict[str, object]) -> None:
         )
     except Exception:  # noqa: BLE001 - a picker preference must not fail a command
         pass
-
-
-def _read_activation() -> dict[str, object]:
-    """The activation gate as the owner set it, read from the settings file.
-
-    Called once per start. Only an explicit JSON ``true`` enables automatic
-    coordination. Invalid values are reported and leave the gate off.
-    """
-
-    settings = _load_settings()
-    state: dict[str, object] = {"settingsKey": ACTIVATION_SETTING}
-    if ACTIVATION_SETTING not in settings:
-        return {**state, "automaticCoordination": False, "setting": "default"}
-    value = settings[ACTIVATION_SETTING]
-    if isinstance(value, bool):
-        return {**state, "automaticCoordination": value, "setting": "settings"}
-    return {**state, "automaticCoordination": False, "setting": "invalid"}
-
-
-def _coordinating() -> bool:
-    """Whether this registration runs automatic coordination (read at start)."""
-
-    return _activation.get("automaticCoordination") is True
 
 
 def _discovered_bundles() -> list:
@@ -2517,10 +2466,8 @@ class CommandExecuteHandler(adsk.core.CommandEventHandler):
             # asks for nothing.
             if ran:
                 _request_geometry_refresh("command", _active_document_id())
-                if not _coordinating():
-                    # No tick will pay for that refresh or publish the
-                    # result, so this command schedules both itself.
-                    _schedule_followup(_after_command)
+                # The command pays for that refresh and publishes the result.
+                _schedule_followup(_after_command)
             _command_finished()
 
     def _admit_backend(self, args: object) -> bool:
@@ -3620,10 +3567,10 @@ def _service_geometry_refresh(*, throttle: bool = True) -> None:
     against a cache entry belonging to a different document -- switching away
     from an expensive model must not throttle the one switched to.
 
-    ``throttle=False`` is for a carrier that runs once and has no next tick to
-    defer to: a command's own follow-up with coordination off. The command is
-    the explicit cause, so it pays now rather than leaving the request
-    pending for a tick that will never come.
+    ``throttle=False`` is what production uses: a command's own follow-up
+    runs once and has no next pass to defer to, so the command, the explicit
+    cause, pays now. The throttled default is the former watch tick's rule
+    and is now exercised only by tests.
     """
 
     global _geometry_refresh_pending
@@ -4252,8 +4199,6 @@ def _fusion_snapshot() -> dict[str, object]:
             links, links_inspected = [], False
     timings["snapshot_ms"] = round((time.perf_counter() - started) * 1000.0, 1)
     diagnostics: dict[str, object] = {"lastTickMs": timings}
-    if _coordinating():
-        diagnostics["watchIntervalSeconds"] = WATCH_INTERVAL_SECONDS
     source = _installed_source()
     if source:
         diagnostics["source"] = source
@@ -4360,126 +4305,6 @@ def _pending_handoff() -> wglink_handoff.PendingHandoff | wglink_handoff.Pending
                 finally:
                     wglink_handoff.acknowledge_handoff(claimed)
     return handoff
-
-
-def _pending_return_request() -> wglink_handoff.PendingReturnRequest | None:
-    ipc = wglink_workspace.ipc_folder(create=True)
-    if ipc is None:
-        return None
-    return wglink_handoff.next_return_request(ipc, session_id=_watch_session_id)
-
-
-def _apply_pending_return_request(
-    snapshot: dict[str, object] | None = None,
-) -> str:
-    """Export the current Fusion body/tags after an explicit WG request.
-
-    Returns one of ``IDLE``, ``HANDLED`` or ``SUPPRESSED``. A request already
-    attempted this session is ``SUPPRESSED``: the user has seen its refusal and
-    must not see it again, but nothing ran, so suppression does not consume
-    the file request tick.
-
-    The request is claimed before it runs, and its claim is deleted afterwards
-    whatever the outcome: it runs at most once. It names its exact target and
-    the baseline WG displayed, and both are checked against the live document.
-    """
-
-    global _return_request_attempted_id
-    request = _pending_return_request()
-    if request is None:
-        return IDLE
-    if _return_request_attempted_id == request.request_id:
-        return SUPPRESSED
-    claimed = wglink_handoff.claim_request(request)
-    if claimed is None:
-        # Gone, or held open by WG on Windows: the next tick looks again.
-        return IDLE
-    request = claimed
-    _return_request_attempted_id = request.request_id
-    try:
-        _execute_return_request(request, snapshot)
-    finally:
-        wglink_handoff.acknowledge_return_request(request)
-    return HANDLED
-
-
-def _execute_return_request(
-    request: wglink_handoff.PendingReturnRequest,
-    snapshot: dict[str, object] | None = None,
-) -> str:
-    """Run one claimed file request; its caller removes the claim afterwards."""
-
-    global _command_busy
-    trace = _begin_request("returnRequest", request.request_id, DELIVERY)
-    outcome = "failed"
-    _command_busy = True
-    try:
-        # WG reads the exported bundle directly; this request never writes its
-        # Send/Solve inbox. Manifest features are checked below before export.
-        _require_compatible_wg()
-        if (
-            not request.design_id
-            or not request.document_id
-            or not request.instance_id
-            or not request.expected_return_state_hash
-        ):
-            raise wglink_core.WgLinkError(
-                "WG's return request does not name an exact document, link and "
-                "baseline. Refresh CAD Link and try again."
-            )
-        document_id = (
-            snapshot["document_id"] if snapshot is not None else _active_document_id()
-        )
-        if request.document_id != document_id:
-            raise wglink_text.problem("model_changed", "The active Fusion document changed after WG requested the model. Reopen CAD Link and try again.")
-        links = _evidence_or_refuse(snapshot)
-        matching = [
-            link for link in links
-            if link.get("design_id") == request.design_id
-            and link.get("instance_id") == request.instance_id
-        ]
-        if len(matching) != 1:
-            raise wglink_core.WgLinkError(
-                "The active Fusion document no longer contains the exact WG link requested by WG."
-            )
-        # Measured here, not read off ``matching[0]``: the snapshot's token
-        # comes from the heartbeat cache and can equal the stale token WG is
-        # holding while the model has already moved.
-        _require_live_state(
-            str(request.expected_return_state_hash),
-            "The Fusion model changed after WG displayed its status. Refresh CAD Link and try again.",
-        )
-        output = wglink_workspace.return_folder()
-        if output is None:
-            raise wglink_core.WgLinkError(
-                "Waveguide Generator has no selected WGLink folder."
-            )
-        options: dict[str, object] = {
-            "selection": "root",
-            "output_folder": str(output),
-            "overwrite": True,
-            "request_id": request.request_id,
-            "anchor_instance_id": request.instance_id,
-            "capture_document": wglink_workspace.capture_document(),
-            "source_identity": _source_identity_enabled(),
-            **_required_manifest_features(),
-        }
-        # This path holds ``_command_busy`` while adoption may prompt the user.
-        wglink_send.send(_app(), options, confirm_adoption=_confirm_source_adoption,
-                         confirm_clear_fem=_confirm_clear_fem)
-        outcome = "applied"
-    except wglink_core.WgLinkError as exc:
-        outcome = "refused"
-        _message(
-            _refusal_text(exc, _RETURN_RETRY_HINT, action="send", request_id=request.request_id),
-            PANEL_NAME,
-        )
-    except Exception as exc:  # noqa: BLE001 - main-thread add-in boundary
-        _report_error("Returning this model to WG", PANEL_NAME, exc, request_id=request.request_id)
-    finally:
-        trace["outcome"] = outcome
-        _release_command_busy()
-    return outcome
 
 
 def _evidence_or_refuse(snapshot: dict[str, object] | None) -> list[dict[str, object]]:
@@ -5082,23 +4907,6 @@ def _settle_file_claims(
         )
 
 
-def _notice_outdated_wg() -> None:
-    """Say once per session that WG is too old to exchange requests with."""
-
-    global _wg_outdated_noticed
-    if _wg_outdated_noticed:
-        return
-    ipc = wglink_workspace.ipc_folder(create=True)
-    if ipc is None:
-        return
-    found = wglink_handoff.outdated_wg_requests(ipc)
-    if not found:
-        return
-    _wg_outdated_noticed = True
-    _note_outcome("wgRequest", found[0], "wgOutdated")
-    _modal(wglink_inbox.WG_OUTDATED_MESSAGE, f"{PANEL_NAME} cannot read this request")
-
-
 def _legacy_claim_outcome(entry: dict, snapshot: dict[str, object]) -> str | None:
     """Read model or journal evidence; uncertainty never proves success."""
 
@@ -5254,7 +5062,7 @@ def _settle_claims(snapshot: dict[str, object]) -> None:
     """Settle interrupted claims read-only: once per session, then as documents open.
 
     Bounded and never a replay, and counted as claim settlement whichever
-    carrier -- start-up, the tick, a command's follow-up -- reaches it.
+    carrier -- start-up or a command's follow-up -- reaches it.
     """
 
     with wglink_activity.because(wglink_activity.CAUSE_CLAIM_SETTLEMENT):
@@ -5299,69 +5107,6 @@ def _handoff_idle() -> bool:
         return False
 
 
-def _on_watch_tick() -> None:
-    """Service explicit file requests and publish status on the main thread."""
-
-    global _command_busy
-    if _command_busy:
-        return
-    # The one place a requested inspection may run: Fusion's API needs the main
-    # thread, and this event is the only main thread WGLink has. The tick is
-    # the carrier, not the cause -- with nothing pending it returns at once,
-    # which is why periodic activity alone inspects no geometry.
-    _service_geometry_refresh()
-    snapshot = _fusion_snapshot()
-    command_published = False
-    try:
-        _settle_claims(snapshot)
-        _notice_outdated_wg()
-        # Only a channel that did work claims the tick. A suppressed refusal
-        # must not starve the other file channel.
-        if _handoff_idle():
-            with wglink_activity.because(wglink_activity.command_cause("wg-send")):
-                if _apply_pending_handoff(snapshot) == HANDLED:
-                    # The tick carries an explicit WG command. Pay for its
-                    # measured post-mutation display through the same owner
-                    # as command-mode delivery, including receipt fallback.
-                    command_published = True
-                    _request_geometry_refresh("command", _active_document_id())
-                    _after_command()
-                    return
-        if _apply_pending_return_request(snapshot) == HANDLED:
-            snapshot = None
-            return
-    finally:
-        if not command_published:
-            _publish_fusion_status(snapshot)
-
-
-class WatchEventHandler(adsk.core.CustomEventHandler):
-    def notify(self, _args: object) -> None:
-        try:
-            # A queued event from an expired owner must not service a request
-            # after a candidate has promoted and replaced its panel.
-            if not _owns_active_ipc_lease():
-                return
-            with wglink_activity.because(wglink_activity.CAUSE_TICK):
-                _on_watch_tick()
-        except Exception as exc:  # noqa: BLE001
-            _report_error("Servicing WG file requests", PANEL_NAME, exc)
-
-
-class CandidateEventHandler(adsk.core.CustomEventHandler):
-    """Try to promote an adopted registration after lease loss."""
-
-    def notify(self, _args: object) -> None:
-        try:
-            # The candidate thread's timer raised this: a recovery path that
-            # started on its own. Counted apart from start-up, and between
-            # commands, so Gate AR sees it (it cannot run with the gate off).
-            with wglink_activity.because(wglink_activity.CAUSE_PROMOTION):
-                _attempt_promotion()
-        except Exception as exc:  # noqa: BLE001
-            _report_error("Promoting the Waveguide Generator add-in's standby registration", PANEL_NAME, exc)
-
-
 class FollowupEventHandler(adsk.core.CustomEventHandler):
     """Main-thread time a command asked for; registered in both coordination states.
 
@@ -5401,7 +5146,7 @@ def _poll_wg_requests_due() -> None:
     global _wg_request_poll_count, _wg_request_fire_count
     try:
         _wg_request_poll_count += 1
-        if _coordinating() or not _owns_active_ipc_lease():
+        if not _owns_active_ipc_lease():
             return
         ipc = wglink_workspace.ipc_folder()
         if ipc is None or not wglink_handoff.has_requests(ipc):
@@ -5548,110 +5293,28 @@ def _after_command() -> None:
         _publish_fusion_status(snapshot)
 
 
-def _watch_loop(app: object, stop: threading.Event) -> None:
-    """Renew the lease and raise the owner's event without reading Fusion."""
-
-    while not stop.wait(WATCH_INTERVAL_SECONDS):
-        if not _renew_ipc_lease():
-            return
-        try:
-            app.fireCustomEvent(WATCH_EVENT_ID)
-        except Exception:  # noqa: BLE001 - a torn-down event ends the thread
-            return
-
-
-def _candidate_loop(app: object, stop: threading.Event) -> None:
-    """Raise only this registration's private promotion event."""
-
-    while not stop.wait(WATCH_INTERVAL_SECONDS):
-        try:
-            app.fireCustomEvent(_candidate_event_id)
-        except Exception:  # noqa: BLE001 - a torn-down event ends the thread
-            return
-
-
-def _start_candidate(app: object) -> None:
-    """Wait without publishing an unserviceable Fusion session id."""
-
-    global _candidate_event, _candidate_handler, _candidate_stop, _candidate_thread
-    if _candidate_event is not None:
-        return
-    _candidate_event = app.registerCustomEvent(_candidate_event_id)
-    if _candidate_event is None:
-        return
-    _candidate_handler = CandidateEventHandler()
-    _candidate_event.add(_candidate_handler)
-    _candidate_stop = threading.Event()
-    _candidate_thread = threading.Thread(
-        target=_candidate_loop,
-        args=(app, _candidate_stop),
-        name="WGLinkOwnerCandidate",
-        daemon=True,
-    )
-    _candidate_thread.start()
-
-
-def _stop_candidate(app: object) -> None:
-    global _candidate_event, _candidate_handler, _candidate_stop, _candidate_thread
-    if _candidate_stop is not None:
-        _candidate_stop.set()
-    if _candidate_thread is not None and _candidate_thread.is_alive():
-        _candidate_thread.join(timeout=WATCH_INTERVAL_SECONDS + 1)
-    if _candidate_event is not None and _candidate_handler is not None:
-        try:
-            _candidate_event.remove(_candidate_handler)
-        except Exception:  # noqa: BLE001
-            pass
-    try:
-        if app:
-            app.unregisterCustomEvent(_candidate_event_id)
-    except Exception:  # noqa: BLE001
-        pass
-    _candidate_event = _candidate_handler = _candidate_stop = _candidate_thread = None
-
-
 def _start_watch(app: object) -> bool:
-    global _watch_event, _watch_handler, _watch_stop, _watch_thread
-    global _handoff_attempted_id, _return_request_attempted_id, _request_trace
-    global _claims_swept, _wg_outdated_noticed, _legacy_claims_pending, _wg_request_memo
+    global _handoff_attempted_id, _request_trace
+    global _claims_swept, _legacy_claims_pending, _wg_request_memo
     _wg_request_memo = None
     _handoff_attempted_id = None
-    _return_request_attempted_id = None
     _request_trace = None
     _claims_swept = False
     _legacy_claims_pending = True
-    _wg_outdated_noticed = False
     _recent_outcomes.clear()
     _recent_outcome_times.clear()
     _published_legacy_claims.clear()
     _deferred_file_claims.clear()
     _followups.clear()
     _followups_once.clear()
-    # The transfer path's carrier, in both gate states (C8).
-    if not _start_followups(app):
-        return False
-    if not _coordinating():
-        return True
-    _watch_event = app.registerCustomEvent(WATCH_EVENT_ID)
-    if _watch_event is None:
-        return False
-    _watch_handler = WatchEventHandler()
-    _watch_event.add(_watch_handler)
-    _watch_stop = threading.Event()
-    _watch_thread = threading.Thread(
-        target=_watch_loop,
-        args=(app, _watch_stop),
-        name="WGLinkFileRequests",
-        daemon=True,
-    )
-    _watch_thread.start()
-    return True
+    # The transfer path's carrier (C8).
+    return _start_followups(app)
 
 
 def _start_followups(app: object) -> bool:
-    """The one event a command raises for itself, registered in both gate states.
+    """The one event a command raises for itself.
 
-    With coordination off there is no watch event. A file-only two-second
+    There is no watch event. A file-only two-second
     poll carries WG Send to CAD commands. It is also raised by a command's own completion
     (:func:`_schedule_followup`), by the one-shot poll timer that follows the
     request a Send or Solve made while it is under way
@@ -5727,26 +5390,10 @@ def _stop_followups(app: object) -> None:
 
 
 def _stop_watch(app: object) -> None:
-    global _watch_event, _watch_handler, _watch_stop, _watch_thread
-    global _handoff_attempted_id, _return_request_attempted_id, _request_trace
-    global _claims_swept, _wg_outdated_noticed
+    global _handoff_attempted_id, _request_trace, _claims_swept
     _stop_dev_tests()
     _stop_followups(app)
     _deferred_file_claims.clear()
-    if _watch_stop is not None:
-        _watch_stop.set()
-    if _watch_thread is not None and _watch_thread.is_alive():
-        _watch_thread.join(timeout=WATCH_INTERVAL_SECONDS + 1)
-    if _watch_event is not None and _watch_handler is not None:
-        try:
-            _watch_event.remove(_watch_handler)
-        except Exception:  # noqa: BLE001
-            pass
-    try:
-        if app:
-            app.unregisterCustomEvent(WATCH_EVENT_ID)
-    except Exception:  # noqa: BLE001
-        pass
     folder = wglink_workspace.ipc_folder()
     if folder is not None:
         try:
@@ -5755,12 +5402,9 @@ def _stop_watch(app: object) -> None:
             )
         except Exception:  # noqa: BLE001 - shutdown cleanup is best effort
             pass
-    _watch_event = _watch_handler = _watch_stop = _watch_thread = None
     _handoff_attempted_id = None
-    _return_request_attempted_id = None
     _request_trace = None
     _claims_swept = False
-    _wg_outdated_noticed = False
     _recent_outcomes.clear()
     _recent_outcome_times.clear()
     _published_legacy_claims.clear()
@@ -5955,31 +5599,15 @@ def _build_owner(app: object, ui: object) -> None:
         if not _activate_ipc_lease():
             raise RuntimeError("The Waveguide Generator add-in's IPC owner lease was lost during startup")
         _owned = True
-        if not _coordinating():
-            _start_timer(WG_REQUEST_POLL_SECONDS, _poll_wg_requests_due)
-        # Migrate earlier queued requests once, in either gate state.
+        _start_timer(WG_REQUEST_POLL_SECONDS, _poll_wg_requests_due)
+        # Migrate earlier queued requests once.
         _convert_outbox_at_startup()
         # The request the palette followed, then the pickup checks a restart
         # lost, whatever the gate says (C6, C8).
         _load_pending_settings()
         _recover_request()
         _recheck_requests_at_startup()
-        if not _coordinating():
-            _start_without_coordination()
-            return
-        # No separate startup refresh. Loading the add-in is not the event that
-        # matters -- seeing a linked document is, and a document stamped at
-        # load time is routinely the wrong one or none at all, because WGLink
-        # loads before the user opens a model. :func:`_note_active_document`
-        # asks when the document is actually seen, on this very publish when
-        # one is already open and on the first tick that finds one otherwise.
-        snapshot = _fusion_snapshot()
-        try:
-            with wglink_activity.because(wglink_activity.CAUSE_CLAIM_SETTLEMENT):
-                _settle_legacy_claims(snapshot)
-        except Exception as exc:  # noqa: BLE001 - an unreadable old journal never blocks loading
-            _log(f"[{PANEL_NAME}] could not settle requests claimed by an earlier version: {exc}")
-        _publish_fusion_status(snapshot)
+        _start_without_coordination()
     except Exception:
         _stop_watch(app)
         _delete_owned_ui(ui)
@@ -5987,7 +5615,7 @@ def _build_owner(app: object, ui: object) -> None:
 
 
 def _start_without_coordination() -> None:
-    """Start-up with the gate off: bounded, then explicit commands and WG handoffs.
+    """Start-up: bounded, then explicit commands and WG handoffs.
 
     What start-up still owes is done here, once: read the
     document if one is open, settle interrupted claims against it read-only
@@ -5996,10 +5624,15 @@ def _start_without_coordination() -> None:
     """
 
     _log(
-        f"[{PANEL_NAME}] automatic coordination is off "
-        f"({ACTIVATION_SETTING}: {_activation.get('setting')}). "
-        "The Waveguide Generator add-in acts only when you run one of its commands."
+        f"[{PANEL_NAME}] The Waveguide Generator add-in acts only when you run one of "
+        "its commands or WG sends a model."
     )
+    if ACTIVATION_SETTING in _load_settings():
+        _log(
+            f"[{PANEL_NAME}] The '{ACTIVATION_SETTING}' setting is retired and ignored: "
+            "automatic coordination was removed. You can delete it from the add-in's "
+            "settings file."
+        )
     try:
         snapshot = _fusion_snapshot()
         _settle_claims(snapshot)
@@ -6008,31 +5641,13 @@ def _start_without_coordination() -> None:
         _log(f"[{PANEL_NAME}] start-up handling failed: {exc}\n{traceback.format_exc()}")
 
 
-def _attempt_promotion() -> None:
-    """Promote this standby after an orderly release or expired heartbeat."""
-
-    if _owned or not _claim_ipc_lease():
-        return
-    app = _app()
-    ui = app.userInterface if app else None
-    if ui is None:
-        _release_ipc_lease()
-        return
-    try:
-        _build_owner(app, ui)
-    except Exception:
-        _release_ipc_lease()
-        raise
-    _stop_candidate(app)
-
-
 def run(_context: object) -> None:
     with wglink_activity.because(wglink_activity.CAUSE_STARTUP):
         _run()
 
 
 def _run() -> None:
-    global _panel, _owned, _activation
+    global _panel, _owned
     try:
         app = _app()
         ui = app.userInterface if app else None
@@ -6040,23 +5655,16 @@ def _run() -> None:
             return
         if _owned and _owns_active_ipc_lease():
             return
-        # The activation gate, read once for this start and not again.
-        _activation = _read_activation()
         if not _claim_ipc_lease():
             _panel = _workspace(ui).toolbarPanels.itemById(PANEL_ID)
             _owned = False
-            if _coordinating():
-                _start_candidate(app)
-            else:
-                # Candidate promotion is coordination (engine B): a standby
-                # with the gate off waits for a restart rather than a timer.
-                _log(
-                    f"[{PANEL_NAME}] another registration of the Waveguide Generator add-in owns this Fusion "
-                    "session, and automatic coordination is off, so this one does "
-                    "not take over by itself. It stays idle until it is started "
-                    "again (Stop and Run WGLink in Scripts and Add-Ins, or restart "
-                    "Fusion) after the owner has stopped."
-                )
+            # A standby waits for a restart; it never takes over by itself.
+            _log(
+                f"[{PANEL_NAME}] another registration of the Waveguide Generator add-in owns this Fusion "
+                "session, so this one does not take over by itself. It stays idle "
+                "until it is started again (Stop and Run WGLink in Scripts and "
+                "Add-Ins, or restart Fusion) after the owner has stopped."
+            )
             return
         try:
             _build_owner(app, ui)
@@ -6075,7 +5683,6 @@ def stop(_context: object) -> None:
 def _stop() -> None:
     try:
         app = _app()
-        _stop_candidate(app)
         lease_owner = _owns_ipc_lease()
         try:
             _stop_watch(app)

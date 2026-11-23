@@ -174,3 +174,17 @@ def pytest_configure(config: pytest.Config) -> None:
         "site-packages/hornlab_waveguide_mesher_local.pth. See this file's "
         "docstring for why the obvious PYTHONPATH override does not work."
     )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_ipc_owner_runtime(monkeypatch):
+    """Each test starts in a Fusion process no add-in registration owns yet.
+
+    WGLink keeps its owner lease in one process-wide module so registrations
+    can see each other. Its own lease never expires (nothing renews it on a
+    timer), so a lease a test leaves held must not reach the next test.
+    """
+
+    import sys
+
+    monkeypatch.delitem(sys.modules, "_hornlab_wglink_ipc_owner_runtime_v1", raising=False)

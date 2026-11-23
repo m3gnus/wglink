@@ -300,8 +300,8 @@ Commands and requests cross through WG's machine-local IPC folder,
 `<WG data folder>/ipc/wglink`. The contract is WG's
 `docs/architecture/CAD-OPERATIONS.md`; Waveguide Generator implements the add-in's half.
 
-- **Capability gate before export or mutation.** Insert, Update, WG handoffs
-  and return requests require a schema-1 `wg-capabilities.json` advertising
+- **Capability gate before export or mutation.** Insert, Update and WG handoffs
+  require a schema-1 `wg-capabilities.json` advertising
   integer `fusionRequestDelivery >= 3`. Send and Solve additionally require
   integer `solveCommandDelivery >= 4`. WG's Solve consumer can be off while
   Fusion-bound requests still run. Product version
@@ -309,12 +309,11 @@ Commands and requests cross through WG's machine-local IPC folder,
   delivery values is refused with "Update Waveguide Generator" before export
   or mutation; missing inbox advertisement reports "not collecting requests".
   Fusion-bound requests and the heartbeat retain delivery version 3. Optional
-  manifest requirements are checked separately (Send/Solve and return requests
-  also need `automaticDomain` and `documentUp`; source identity is optional).
-  Return requests publish a bundle WG reads directly, without writing WG's
-  Send/Solve inbox. The add-in version is 0.3.4.
+  manifest requirements are checked separately (Send/Solve also need
+  `automaticDomain` and `documentUp`; source identity is optional).
+  The add-in version is 0.3.4.
 - **Send and Solve: one request file each (the WG request inbox).** Both write
-  `.wg-solve-requests/<operationId>.json` and nothing else, whatever the activation gate says — and differ only in `kind`
+  `.wg-solve-requests/<operationId>.json` and nothing else — and differ only in `kind`
   (`receive_snapshot` or `prepare_and_solve`). Both write schema 4; a WG
   advertising only inbox 3 is refused for both commands. A WG that advertises
   nothing is "not collecting requests", and both refuse. A refusal before the
@@ -412,16 +411,16 @@ Commands and requests cross through WG's machine-local IPC folder,
   **Known limit:** `.fusion-status.json` is one file, and the last writer wins,
   so two Fusion processes overwrite each other's status for WG. Panel ownership
   is elected within each Fusion process.
-- **WG's requests.** Return requests and handoffs arrive as
-  `.fusion-return-requests/<id>.json` and `.fusion-handoffs/<id>.json`. Waveguide Generator
-  takes them in `deliverySequence` order, claims each by renaming it to a
+- **WG's requests.** Handoffs arrive as `.fusion-handoffs/<id>.json`.
+  WG-initiated return requests (`.fusion-return-requests/`) are retired: the
+  add-in never runs one (a claim an older add-in left there is still settled
+  read-only). Waveguide Generator takes handoffs in `deliverySequence` order, claims each by renaming it to a
   hidden name, runs it at most once and deletes the claim, also when the
   request is refused.
 - **Exact targets.** An update names the Fusion document, the exact instance
   and the model state WG measured. A handoff that names no instance is an
   insert, and it is refused if the active document already links that design:
-  Waveguide Generator never picks "the one matching link" for WG. A return request names
-  its document, instance and baseline too.
+  Waveguide Generator never picks "the one matching link" for WG.
 - **The target, immediately before mutating.** Update and Insert take a
   precondition and run it after their last read and before their first write:
   for an update, the live model state against WG's baseline; for an insert, the
@@ -452,7 +451,7 @@ Commands and requests cross through WG's machine-local IPC folder,
   withdraws the older file itself; Waveguide Generator covers a file WG could not remove.
   The heartbeat's `diagnostics.recentOutcomes` names the dropped request with
   the outcome `superseded`.
-- **Leftover claims.** The first tick with an active document settles every
+- **Leftover claims.** Start-up, or the first command with an active document, settles every
   claim an interrupted session left behind, read-only, and lists each in
   `diagnostics.recentOutcomes`: evidence on a link means it
   applied, the applying mark means recovery is required, and neither means it
@@ -471,10 +470,10 @@ Commands and requests cross through WG's machine-local IPC folder,
 
 ### The heartbeat reads cached state only
 
-The four-second heartbeat inspects no geometry. Measuring a link's state means
+The heartbeat inspects no geometry. Measuring a link's state means
 walking the root export scope and evaluating every included face and body on
 Fusion's main thread, which on a dense linked document is a permanent load on
-the application the user is modelling in. So the tick publishes identity —
+the application the user is modelling in. So the heartbeat publishes identity —
 stored attributes, which cost nothing — and, for the measured half, whatever a
 previous measurement left in the cache.
 
@@ -500,10 +499,10 @@ publishes. It is never another document's measurement and never a claim of a
 fresh one.
 
 **An observation is never withdrawn for being old.** There is no age ceiling on
-what the heartbeat publishes, because nothing renews a cache the tick may not
-measure into: a ceiling would only decide how long a linked idle document took
-to lose its baseline for good, and WG refuses to publish a return request or an
-exact-target handoff without one. The tokens are what an age ceiling used to
+what the heartbeat publishes, because nothing renews a cache the heartbeat may
+not measure into: a ceiling would only decide how long a linked idle document took
+to lose its baseline for good, and WG refuses to publish an exact-target
+handoff without one. The tokens are what an age ceiling used to
 approximate, and they are exact.
 
 A measurement is asked for only when a linked document has no observation worth
@@ -523,10 +522,11 @@ Each request names the document it is about, and is dropped without measuring
 if that document is no longer active, cannot be named, or has no Waveguide Generator links.
 At most one refresh is pending per add-in instance — a second request for the
 same document is dropped, and one for a different document replaces it, so the
-live question is never stuck behind a dead one. It is paid for on the next
-tick, the only main thread the Fusion API allows.
+live question is never stuck behind a dead one. It is paid for by the
+command's own follow-up on Fusion's main thread, the only one the Fusion API
+allows.
 
-A guarded update or return measures inline and refuses a document that has
+A guarded update measures inline and refuses a document that has
 moved or that the Waveguide Generator add-in cannot read, so a stale published token can cost a refusal
 but never an overwrite; that refusal refreshes the cache, so the next heartbeat
 carries the current state.
@@ -616,6 +616,7 @@ The WG `dev` files `server/tests/test_wglink_packaged_pair.py`,
 | `fusion-addins/WGLink/wglink_return.py` | `build_return_manifest`, `dumps_return_manifest`, `loads_return_manifest` (FEM round trip); standalone loader and its failure/foreign-module checks |
 | `fusion-addins/WGLink/wglink_inbox.py` | packaged-pair test: `CAPABILITIES_FILENAME`, `write_solve_request`, `plan_wg_request`, `write_wg_request`, `read_acknowledgement`; shared-protocol test: `write_wg_request`; snapshot-mesh test: `wg_manifest_feature` |
 | `fusion-addins/WGLink/wglink_status.py` | packaged-pair test: `write_fusion_status` |
+| `fusion-addins/WGLink/wglink_handoff.py` | packaged-pair test: `next_return_request`, `claim_request`, `acknowledge_return_request`, `next_pending_handoff`, `acknowledge_handoff` (the return-request reader stays for this test and for settling old claims, though the add-in no longer runs return requests) |
 | `fusion-addins/WGLink/wglink_author.py`, `wglink_fem.py` | FEM round-trip test: loaded standalone to write an add-in bundle |
 | `fusion-addins/WGLink/wglink_text.py` | standalone loader dependency (snapshot-mesh test) |
 | `fusion-addins/WGLink/wglink_protocol.py` | standalone loader dependency and byte-for-byte vendored provenance; protocol contracts listed below |
@@ -654,31 +655,20 @@ changes, re-copy it to WG's `server/tests/fixtures/wglink-shared-protocol/` and
 update that directory's `MANIFEST.sha256` consistently. Rebuild the package and run both WG suites against the new pin.
 The builder itself needs no code change; set `addinVersion` to 0.3.4.
 
-## Automatic coordination, and switching it on
+## Command-driven coordination
 
-Waveguide Generator runs two engines that act without a user command: the four-second
-watch tick and owner-candidate promotion. Together they resolve every managed link
-on a timer, publish status every tick, apply WG's handoffs and return requests,
-from explicit requests. Exports are no longer watched and no newer-export
-prompt is offered. That is **automatic coordination**, and it is off by
-default.
+The add-in acts only when a command runs: one of its own, or WG's **Send to
+CAD**. The former opt-in automatic coordination (a four-second watch tick,
+owner-candidate promotion and WG-initiated return requests) is retired. An old
+`~/.hornlab/WGLink/settings.json` that still sets `"automatic_coordination"`
+is read harmlessly: the key is ignored, nothing is re-enabled, and start-up
+logs once that it can be deleted. So:
 
-The owner can switch it on in the Waveguide Generator add-in's own settings file,
-`~/.hornlab/WGLink/settings.json` (Fusion does not inherit a shell, so this is
-not an environment variable):
-
-```json
-{"automatic_coordination": true}
-```
-
-The value is read once when the add-in starts; restart Fusion or the add-in to
-change it. A missing or invalid value leaves coordination off; only a JSON
-`true` enables it. An invalid value is reported as `invalid`. With it off:
-
-- neither engine starts or registers;
-- A two-second file-only poll picks up explicit **Send to CAD** handoffs. An empty
-  inbox makes no Fusion call, raises no event, and publishes no status. Return
-  requests stay unconsumed; press **Send to WG** in Fusion to return a model;
+- no thread or timer resolves links, measures geometry or publishes status
+  between commands;
+- a two-second file-only poll picks up explicit **Send to CAD** handoffs. An
+  empty inbox makes no Fusion call, raises no event, and publishes no status.
+  To bring a model back to WG, press **Send to WG** in Fusion;
 - status is published once at start-up, after each command, and removed at
   shutdown, never on a clock. WG therefore sees Fusion's status age out between
   commands. Send to CAD publishes status after applying or refusing its request;
@@ -690,8 +680,12 @@ change it. A missing or invalid value leaves coordination off; only a JSON
 - a follow-up delivered while another Waveguide Generator command holds the main thread
   waits, and that command's completion runs it.
 
-The heartbeat’s `diagnostics.activation` states the setting and additive
-`wgRequestPickup: 1` capability. `recentOutcomes` retains each handoff’s correlated
+The heartbeat's `diagnostics.activation` is always
+`{"automaticCoordination": false, "setting": "default", "settingsKey":
+"automatic_coordination", "wgRequestPickup": 1}`: WG reads it to recognise an
+add-in that transfers through its request inbox and reports changes only after
+a command. There is no `diagnostics.watchIntervalSeconds`.
+ `recentOutcomes` retains each handoff’s correlated
 claim or result, including a refusal’s reason. It holds the newest 16 distinct
 channel/request pairs in this registration for up to 30 minutes, replacing a
 claim with its result. Explicit work and status publication prune by private
@@ -707,13 +701,12 @@ The heartbeat’s
 `diagnostics.activity` carries the execution counters: every link resolution,
 geometry measurement, source inventory, document signature, status
 publication, mutation and export, by the cause that reached it
-(`command:<name>`, `startup`, `claim-settlement`, `shutdown`, `tick`,
-`promotion`, or `unattributed`). `betweenCommands` is
-everything no command asked for; start-up, claim settlement and shutdown are
-bounded and excluded, and a standby's timer-started `promotion` is not.
+(`command:<name>`, `startup`, `claim-settlement`, `shutdown`, or
+`unattributed`). `betweenCommands` is everything no command asked for;
+start-up, claim settlement and shutdown are bounded and excluded.
 
-With coordination off the owner's lease has no clock, because no thread renews
-it: it is held until that registration is stopped. A second registration in
+The owner's lease has no clock, because no thread renews it: it is held until
+that registration is stopped. A second registration in
 the same Fusion (a managed and a dev-synced copy, say) therefore does not take
 over by itself; it stays idle until it is itself stopped and run again, or
 Fusion restarts.
@@ -735,25 +728,24 @@ lease with two phases:
 
 1. A registration atomically claims an absent or expired lease as
    `constructing`. It replaces any stale panel, creates every command/control,
-   registers its private watch event, and only then commits the lease as
-   `active`. Any exception rolls back the entire panel/watch transaction and
-   releases the claim.
+   registers its follow-up event, and only then commits the lease as
+   `active`, without an expiry. Any exception rolls back the entire panel
+   transaction and releases the claim.
 2. Only the active lease owner publishes `.fusion-status.json`, consumes
-   handoff/return-request markers, or owns the command panel. Its background
-   worker renews the lease without reading Fusion objects; all Fusion API work
-   remains in the custom-event handler on Fusion's main thread.
-3. Other registrations register only a private candidate event. They publish no
-   session id, because they cannot service session-scoped requests. An orderly
-   owner removes its panel/status before releasing. If its worker disappears,
-   the lease expires after three watch intervals; exactly one candidate claims
-   it, transactionally rebuilds the panel and file request service, and becomes the IPC owner.
-   A delayed stop from the former owner sees that its lease is gone and cannot
-   delete its successor's UI or event.
+   handoff markers, or owns the command panel. All Fusion API work runs on
+   Fusion's main thread.
+3. Other registrations register nothing and publish no session id, because
+   they cannot service session-scoped requests. An orderly owner removes its
+   panel/status before releasing; a standby takes over only when it is itself
+   run again. A lease left by an older add-in that still renewed it on a timer
+   expires after 12 seconds unrenewed, and the next registration to start
+   claims it. A delayed stop from the former owner sees that its lease is gone
+   and cannot delete its successor's UI or event.
 
 The broker is process-local by design: two Fusion processes have independent
 sessions, while duplicate registrations inside either process must expose one
-serviceable session. Fake-backed lifecycle tests cover rollback, two- and
-three-registration promotion, orderly owner-first stop, expired-owner takeover,
+serviceable session. Fake-backed lifecycle tests cover rollback, a standby
+that waits, orderly owner-first stop then restart, expired-owner takeover,
 and realistic occurrence-proxy attribute behavior. The same cases still need
 verification in a live Fusion process before this recovery path is considered
 field-validated.

@@ -514,8 +514,6 @@ def wg_send_handoff(context: Any) -> Callable[[Run], Iterator[None]]:
     def scenario(run: Run) -> Iterator[None]:
         w = context.wglink
         app = context.app()
-        if w["_coordinating"]():
-            raise ScenarioFailed("Turn automatic coordination off and restart the add-in before this check.")
         bundle_path = Path(str(run.request.get("bundlePath") or "")).resolve()
         bundle_module = importlib.import_module(f"{context.package}.wglink_bundle")
         with bundle_module.read_bundle(bundle_path) as bundle:

@@ -8,9 +8,9 @@ otherwise pass every idle test while measuring nothing.
 
 "Between commands" is modelled by delivering every custom event the add-in has
 registered, several times, after the thing a user might do (switch document,
-edit, reopen, restart WG). That is everything Fusion can call back into; with
-coordination on it includes the watch tick, and the tick's work shows up
-attributed to the tick for an explicitly enabled installation.
+edit, reopen, restart WG). That is everything Fusion can call back into. The
+former opt-in automatic coordination (watch tick, standby promotion) is
+retired; an old settings file that still enables it changes nothing.
 """
 
 from __future__ import annotations
@@ -41,12 +41,7 @@ from test_wglink_addin_lifecycle import (
 
 
 def _load_instance(monkeypatch, name: str, ui, app=None):
-    """Activation tests begin without the legacy engine fixture's opt-in."""
-
-    module = _load_legacy_instance(monkeypatch, name, ui, app)
-    module.SETTINGS_PATH.unlink()
-    module._activation = module._read_activation()
-    return module
+    return _load_legacy_instance(monkeypatch, name, ui, app)
 
 
 ENGINE_THREADS = {
@@ -56,7 +51,7 @@ ENGINE_THREADS = {
 
 
 def _write_gate(module, value: object) -> None:
-    """Set the owner's switch the way the owner does: in WGLink's settings file."""
+    """Write the retired ``automatic_coordination`` key, as an old settings file has it."""
 
     module.SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     module.SETTINGS_PATH.write_text(json.dumps({ACTIVATION: value}), encoding="utf-8")
@@ -75,6 +70,7 @@ def _boundary(monkeypatch, tmp_path: Path, name: str, *, coordination: bool | No
     )
     module = _load_instance(monkeypatch, name, ui, app)
     if coordination is not None:
+        # The retired switch, left in an old settings file: it must change nothing.
         _write_gate(module, coordination)
     ipc = tmp_path / "ipc"
     ipc.mkdir(parents=True, exist_ok=True)
@@ -138,146 +134,77 @@ def _started_threads(before: set[threading.Thread]) -> set[str]:
     }
 
 
-# -- the gate itself -----------------------------------------------------------
+# -- the retired gate -----------------------------------------------------------
+
+
+COMMAND_DRIVEN = {
+    "automaticCoordination": False,
+    "setting": "default",
+    "settingsKey": ACTIVATION,
+}
 
 
 @pytest.mark.parametrize(
-    ("settings", "coordinating", "setting"),
-    [
-        (None, False, "default"),
-        ({}, False, "default"),
-        ({ACTIVATION: True}, True, "settings"),
-        ({ACTIVATION: False}, False, "settings"),
-        ({ACTIVATION: "false"}, False, "invalid"),
-        ({ACTIVATION: 0}, False, "invalid"),
-    ],
+    "settings",
+    [None, {}, {ACTIVATION: True}, {ACTIVATION: False}, {ACTIVATION: "false"}, {ACTIVATION: 0}],
     ids=["no-file", "no-key", "true", "false", "string", "zero"],
 )
-def test_the_gate_is_off_unless_the_owner_writes_true(
-    monkeypatch, settings, coordinating: bool, setting: str
-) -> None:
-    """Only a JSON ``true`` switches coordination on. Invalid values stay off."""
+def test_an_old_coordination_setting_is_ignored(monkeypatch, tmp_path: Path, settings) -> None:
+    """Automatic coordination is retired: whatever an old settings file says,
+    the add-in is command-driven, starts no engine and says so in its heartbeat."""
 
-    module = _load_instance(
-        monkeypatch, f"WGLink_gate_{setting}_{coordinating}", _UI(_Panels(), _Definitions(reserve_ids=False))
-    )
+    fixture = _boundary(monkeypatch, tmp_path, f"WGLink_retired_{len(str(settings))}", coordination=None)
+    module = fixture.module
     if settings is not None:
         module.SETTINGS_PATH.write_text(json.dumps(settings), encoding="utf-8")
-
-    state = module._read_activation()
-
-    assert state["automaticCoordination"] is coordinating
-    assert state["setting"] == setting
-    assert state["settingsKey"] == ACTIVATION
-
-
-def test_the_gate_is_read_once_at_start(monkeypatch, tmp_path: Path) -> None:
-    fixture = _boundary(monkeypatch, tmp_path, "WGLink_gate_once", coordination=False)
-    module = fixture.module
+    logged: list[str] = []
+    monkeypatch.setattr(module, "_log", logged.append)
+    before = set(threading.enumerate())
     module.run(None)
     try:
-        _write_gate(module, True)
-        _declare_command(module)
-        _deliver_every_event(fixture.app)
-
-        assert module._coordinating() is False
-        assert module.WATCH_EVENT_ID not in fixture.app.events
+        assert module._activation == COMMAND_DRIVEN
+        assert set(fixture.app.events) == {module.FOLLOWUP_EVENT_ID}
+        assert _started_threads(before) == set()
+        status = json.loads((fixture.ipc / ".fusion-status.json").read_text())
+        assert status["diagnostics"]["activation"] == {**COMMAND_DRIVEN, "wgRequestPickup": 1}
+        assert "watchIntervalSeconds" not in status["diagnostics"]
+        retired = [line for line in logged if "retired and ignored" in line]
+        assert bool(retired) is bool(settings and ACTIVATION in settings)
     finally:
         module.stop(None)
-
-
-# -- which engines start -------------------------------------------------------
-
-
-def _engines(module, app) -> dict[str, object]:
-    return {
-        "watch_thread": module._watch_thread is not None,
-        "candidate_thread": module._candidate_thread is not None,
-        "watch_event": module.WATCH_EVENT_ID in app.events,
-        "followup_event": module.FOLLOWUP_EVENT_ID in app.events,
-    }
-
-
-def test_with_coordination_off_no_engine_starts_or_registers(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """The watch thread and event stay dormant with coordination off."""
-
-    fixture = _boundary(monkeypatch, tmp_path, "WGLink_engines_off", coordination=False)
-    before = set(threading.enumerate())
-    fixture.module.run(None)
-    try:
-        assert _engines(fixture.module, fixture.app) == {
-            "watch_thread": False,
-            "candidate_thread": False,
-            "watch_event": False,
-            "followup_event": True,
-        }
-        assert _started_threads(before) == set()
-        assert set(fixture.app.events) == {fixture.module.FOLLOWUP_EVENT_ID}
-        # Start-up raised nothing for later either.
-        assert fixture.app.fired == []
-        assert fixture.module._owned is True
-    finally:
-        fixture.module.stop(None)
     assert fixture.app.events == {}
 
 
-def test_with_coordination_on_every_engine_starts_as_before(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """The positive control for the test above: the same measurement, rising.
-
-    The follow-up event is registered here too: it carries the transfer path's
-    pickup check, which is behind neither gate (M1 transfer contract C8).
-    """
-
-    fixture = _boundary(monkeypatch, tmp_path, "WGLink_engines_on", coordination=True)
-    before = set(threading.enumerate())
-    fixture.module.run(None)
-    try:
-        assert _engines(fixture.module, fixture.app) == {
-            "watch_thread": True,
-            "candidate_thread": False,
-            "watch_event": True,
-            "followup_event": True,
-        }
-        assert _started_threads(before) == {"WGLinkFileRequests"}
-    finally:
-        fixture.module.stop(None)
+def test_the_coordination_engines_are_gone(monkeypatch) -> None:
+    module = _load_instance(monkeypatch, "WGLink_no_engines", _UI(_Panels(), _Definitions(reserve_ids=False)))
+    for name in ("_on_watch_tick", "_watch_loop", "_candidate_loop", "_attempt_promotion",
+                 "_apply_pending_return_request", "_notice_outdated_wg", "_coordinating",
+                 "_read_activation", "WATCH_EVENT_ID", "WatchEventHandler", "CandidateEventHandler"):
+        assert not hasattr(module, name), name
 
 
-@pytest.mark.parametrize("coordination", [False, True], ids=["off", "on"])
-def test_a_standby_registration_promotes_itself_only_with_coordination_on(
-    monkeypatch, tmp_path: Path, coordination: bool | None
-) -> None:
-    """Engine B: the candidate thread and its event exist only while coordinating."""
-
-    owner = _boundary(monkeypatch, tmp_path, f"WGLink_owner_{coordination}", coordination=coordination)
-    standby = _load_instance(monkeypatch, f"WGLink_standby_{coordination}", owner.ui, owner.app)
-    if coordination is not None:
-        _write_gate(standby, coordination)
+def test_a_standby_registration_never_takes_over_by_itself(monkeypatch, tmp_path: Path) -> None:
+    owner = _boundary(monkeypatch, tmp_path, "WGLink_owner_standby", coordination=True)
+    standby = _load_instance(monkeypatch, "WGLink_standby_waits", owner.ui, owner.app)
+    _write_gate(standby, True)
     owner.module.run(None)
     before = set(threading.enumerate())
     standby.run(None)
     try:
         assert standby._owned is False
-        started = standby._candidate_thread is not None
-        assert started is coordination
-        assert (standby._candidate_event_id in owner.app.events) is coordination
-        assert ("WGLinkOwnerCandidate" in _started_threads(before)) is coordination
+        assert set(owner.app.events) == {owner.module.FOLLOWUP_EVENT_ID}
+        assert _started_threads(before) == set()
     finally:
         standby.stop(None)
         owner.module.stop(None)
 
 
-def test_with_coordination_off_an_idle_owner_keeps_its_lease(monkeypatch, tmp_path: Path) -> None:
-    """No watch thread renews it, so it must not age out and be taken over."""
+def test_an_idle_owner_keeps_its_lease(monkeypatch, tmp_path: Path) -> None:
+    """No thread renews it, so it must not age out and be taken over."""
 
-    fixture = _boundary(monkeypatch, tmp_path, "WGLink_lease_off", coordination=False)
+    fixture = _boundary(monkeypatch, tmp_path, "WGLink_lease_idle", coordination=None)
     fixture.module.run(None)
-    standby = _load_instance(monkeypatch, "WGLink_lease_off_standby", fixture.ui, fixture.app)
-    _write_gate(standby, False)
+    standby = _load_instance(monkeypatch, "WGLink_lease_idle_standby", fixture.ui, fixture.app)
     try:
         clock = fixture.module._lease_now() + 3600.0
         monkeypatch.setattr(standby, "_lease_now", lambda: clock)
@@ -287,29 +214,6 @@ def test_with_coordination_off_an_idle_owner_keeps_its_lease(monkeypatch, tmp_pa
         fixture.module.stop(None)
     assert standby._claim_ipc_lease() is True
     standby._release_ipc_lease()
-
-
-# -- what engines still on can reach -------------------------------------------
-
-
-_TIMER_ONLY = (
-    "_on_watch_tick",
-    "_apply_pending_return_request",
-    "_notice_outdated_wg",
-)
-
-
-def _spy_timer_only(monkeypatch, module) -> list[str]:
-    reached: list[str] = []
-    for name in _TIMER_ONLY:
-        real = getattr(module, name)
-
-        def spy(*args, _name=name, _real=real, **kwargs):
-            reached.append(_name)
-            return _real(*args, **kwargs)
-
-        monkeypatch.setattr(module, name, spy)
-    return reached
 
 
 def _document_scenario(fixture) -> None:
@@ -325,37 +229,17 @@ def _document_scenario(fixture) -> None:
     _deliver_every_event(app)
 
 
-def test_with_coordination_off_tick_consumers_are_unreachable_without_requests(
+def test_between_commands_nothing_runs_even_with_an_old_coordination_setting(
     monkeypatch, tmp_path: Path
 ) -> None:
-    fixture = _boundary(monkeypatch, tmp_path, "WGLink_reach_off", coordination=False)
-    reached = _spy_timer_only(monkeypatch, fixture.module)
+    fixture = _boundary(monkeypatch, tmp_path, "WGLink_reach_retired", coordination=True)
     fixture.module.run(None)
     try:
         _document_scenario(fixture)
-        assert reached == []
+        assert fixture.module.wglink_activity.LOG.between_commands() == {}
         # The command itself did run, and its follow-up did publish.
         assert _count(fixture.module, "mutation_body_declaration", "command:declare") == 1
         assert _count(fixture.module, "status_publication", "command:declare") == 1
-    finally:
-        fixture.module.stop(None)
-
-
-def test_with_coordination_on_the_same_scenario_reaches_them(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """Positive control: the spies are wired, and the tick reaches every consumer."""
-
-    fixture = _boundary(monkeypatch, tmp_path, "WGLink_reach_on", coordination=True)
-    reached = _spy_timer_only(monkeypatch, fixture.module)
-    fixture.module.run(None)
-    try:
-        _document_scenario(fixture)
-        assert {
-            "_on_watch_tick",
-            "_apply_pending_return_request",
-            "_notice_outdated_wg",
-        } <= set(reached)
     finally:
         fixture.module.stop(None)
 
@@ -789,47 +673,22 @@ def test_with_coordination_off_nothing_executes_between_commands(
         module.stop(None)
 
 
-def test_with_coordination_on_the_tick_is_attributed_to_the_tick(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """Today's baseline, and the evidence the scenario above could have failed."""
-
-    fixture = _boundary(monkeypatch, tmp_path, "WGLink_scenarios_on", coordination=True)
-    module = fixture.module
-    module.run(None)
-    try:
-        _declare_command(module)
-        _between_commands_scenarios(fixture)
-
-        between = module.wglink_activity.LOG.between_commands()
-        assert between.get("link_resolution", 0) > 0
-        assert between.get("status_publication", 0) > 0
-        assert _count(module, "link_resolution", "tick") > 0
-        assert _count(module, "status_publication", "tick") > 0
-        assert "unattributed" not in {
-            cause for causes in _counts(module).values() for cause in causes
-        }
-    finally:
-        module.stop(None)
-
-
-@pytest.mark.parametrize(
-    ("coordination", "reported"), [(False, False), (None, False), (True, True)], ids=["off", "default", "on"]
-)
+@pytest.mark.parametrize("coordination", [False, None, True], ids=["old-off", "default", "old-on"])
 def test_the_heartbeat_says_how_the_add_in_is_configured(
-    monkeypatch, tmp_path: Path, coordination: bool | None, reported: bool
+    monkeypatch, tmp_path: Path, coordination: bool | None
 ) -> None:
-    fixture = _boundary(monkeypatch, tmp_path, f"WGLink_selfreport_{reported}", coordination=coordination)
+    fixture = _boundary(monkeypatch, tmp_path, f"WGLink_selfreport_{coordination}", coordination=coordination)
     fixture.module.run(None)
     try:
         status = json.loads(
             (fixture.ipc / fixture.module.wglink_status.FUSION_STATUS_FILENAME).read_text()
         )
         activation = status["diagnostics"]["activation"]
-        assert activation["automaticCoordination"] is reported
-        assert activation["setting"] == ("default" if coordination is None else "settings")
-        assert activation["settingsKey"] == ACTIVATION
-        assert ("watchIntervalSeconds" in status["diagnostics"]) is reported
+        # Always command-driven; WG reads this record (automaticCoordination
+        # False: changes are reported only after a command).
+        assert activation == {"automaticCoordination": False, "setting": "default",
+                              "settingsKey": ACTIVATION, "wgRequestPickup": 1}
+        assert "watchIntervalSeconds" not in status["diagnostics"]
         # Start-up is bounded and counted as such, never as between-commands work.
         assert status["diagnostics"]["activity"]["counts"]["status_publication"] == {"startup": 1}
     finally:
@@ -923,56 +782,6 @@ def test_back_to_back_commands_each_pay_for_their_refresh_with_coordination_off(
         module.stop(None)
 
 
-def test_with_coordination_on_the_tick_keeps_its_duty_cycle(monkeypatch, tmp_path: Path) -> None:
-    """The control: only the gate-off carrier pays unthrottled."""
-
-    fixture = _boundary(monkeypatch, tmp_path, "WGLink_m1_throttle_on", coordination=True)
-    module = fixture.module
-    module._request_geometry_refresh("test", module._active_document_id())
-    module._service_geometry_refresh()
-    module._geometry_state_cache["cost_ms"] = 1000.0
-    module._request_geometry_refresh("test", "other-document")
-    module._request_geometry_refresh("test", module._active_document_id())
-    before = _counts(module).get("geometry_measurement", {})
-
-    module._service_geometry_refresh()
-
-    assert _counts(module).get("geometry_measurement", {}) == before
-    assert module._geometry_refresh_pending is not None
-
-
-def test_a_gate_on_watch_tick_defers_a_recent_expensive_measurement(
-    monkeypatch, tmp_path: Path
-) -> None:
-    """The gate-on tick keeps an explicit refresh inside its duty cycle."""
-
-    fixture = _boundary(monkeypatch, tmp_path, "WGLink_tick_throttle_gate", coordination=True)
-    module = fixture.module
-    clock = types.SimpleNamespace(value=100.0)
-    monkeypatch.setattr(module.time, "monotonic", lambda: clock.value)
-
-    module._request_geometry_refresh("initial", module._active_document_id())
-    module._service_geometry_refresh()
-    module._geometry_state_cache["cost_ms"] = 1000.0
-    module._request_geometry_refresh("explicit", module._active_document_id())
-
-    def measurements() -> int:
-        return sum(_counts(module).get("geometry_measurement", {}).values())
-
-    before = measurements()
-    clock.value += 4.0
-    module._on_watch_tick()
-
-    assert measurements() == before
-    assert module._geometry_refresh_pending is not None
-
-    clock.value += 8.0
-    module._on_watch_tick()
-
-    assert measurements() == before + 1
-    assert module._geometry_refresh_pending is None
-
-
 def _queue_pickup_behind_busy(monkeypatch, module, app, tmp_path: Path) -> tuple[list[str], Path]:
     """A look at a followed request that came due while a busy holder had the main thread."""
 
@@ -1006,13 +815,6 @@ def _queue_pickup_behind_busy(monkeypatch, module, app, tmp_path: Path) -> tuple
     return app.fired, request
 
 
-def _busy_return_request(module) -> None:
-    module._execute_return_request(types.SimpleNamespace(
-        request_id="r-1", design_id="", document_id="", instance_id="",
-        expected_return_state_hash="",
-    ))
-
-
 def _busy_handoff(module) -> None:
     module._execute_handoff(
         types.SimpleNamespace(
@@ -1030,18 +832,18 @@ def _busy_modal(module) -> None:
 
 @pytest.mark.parametrize(
     "holder",
-    [_busy_return_request, _busy_handoff, _busy_modal],
-    ids=["return-request", "handoff", "modal"],
+    [_busy_handoff, _busy_modal],
+    ids=["handoff", "modal"],
 )
 def test_a_pickup_check_held_behind_any_busy_holder_is_re_driven_when_it_ends(
     monkeypatch, tmp_path: Path, holder
 ) -> None:
     """Review M2 and R01: every place that clears ``_command_busy`` re-drives."""
 
-    fixture = _boundary(monkeypatch, tmp_path, f"WGLink_m2_{holder.__name__}", coordination=True)
+    fixture = _boundary(monkeypatch, tmp_path, f"WGLink_m2_{holder.__name__}", coordination=None)
     module = fixture.module
     fixture.ui.dialog_result = "no"
-    for name in ("_fusion_snapshot", "_settle_claims", "_notice_outdated_wg", "_publish_fusion_status"):
+    for name in ("_fusion_snapshot", "_settle_claims", "_publish_fusion_status"):
         monkeypatch.setattr(module, name, getattr(module, name))
     fired, _request = _queue_pickup_behind_busy(monkeypatch, module, fixture.app, tmp_path)
 
@@ -1055,33 +857,6 @@ def test_a_pickup_check_held_behind_any_busy_holder_is_re_driven_when_it_ends(
     assert fixture.ui.messages[before:] == []
     assert module._recent_outcomes[-1] == {"channel": "snapshot", "requestId": "req-held", "outcome": "notTaken"}
     assert module._followups == []
-
-
-def test_candidate_promotion_is_counted_between_commands(monkeypatch) -> None:
-    """Review L1 and R18: a timer-started recovery path is not bounded start-up."""
-
-    ui = _UI(_Panels(), _Definitions(reserve_ids=False))
-    app = _Application(ui)
-    first = _load_instance(monkeypatch, "WGLink_l1_owner", ui, app)
-    second = _load_instance(monkeypatch, "WGLink_l1_standby", ui, app)
-    ipc = Path(__import__("tempfile").mkdtemp())
-    for module in (first, second):
-        monkeypatch.setattr(module.wglink_workspace, "ipc_folder", lambda **_kwargs: ipc)
-    _write_gate(first, True)
-    _write_gate(second, True)
-    first.run(None)
-    second.run(None)
-    candidate = second._candidate_handler
-    try:
-        first.stop(None)
-        candidate.notify(None)
-        assert second._owned is True
-        counts = second.wglink_activity.LOG.counts()
-        assert counts["status_publication"].get("promotion") == 1
-        assert "startup" not in counts["status_publication"] or counts["status_publication"]["startup"] == 0
-        assert second.wglink_activity.LOG.between_commands().get("status_publication") == 1
-    finally:
-        second.stop(None)
 
 
 @pytest.mark.parametrize("owner", [False, True], ids=["non-owner", "owner"])

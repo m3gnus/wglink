@@ -428,39 +428,6 @@ def test_transient_path_resolution_never_retires_a_valid_request(monkeypatch, tm
         m.stop(None)
 
 
-@pytest.mark.parametrize('signature', ['sha256:measured', ''])
-def test_coordinated_handoff_publishes_measured_post_mutation_status(monkeypatch, tmp_path, signature):
-    f, ipc, bundles, _ = _running(monkeypatch, tmp_path, 'WGLink_tick_measured', real_geometry=True)
-    m = f.module
-    try:
-        document_links = m._document_links
-        _submit(monkeypatch, f, ipc, bundles)
-        def insert(app, path, options):
-            options['precondition']()
-            app.activeProduct, _ = _linked_document(m, instance_id='wgi-new')
-            monkeypatch.setattr(m, '_document_links', document_links)
-        monkeypatch.setattr(m.wglink_core, 'insert', insert)
-        monkeypatch.setattr(m.wglink_send, 'return_state', lambda *_: {'hash': signature})
-        monkeypatch.setattr(m, '_coordinating', lambda: True)
-        m._geometry_refresh_pending = None  # Isolate this command from startup's document-seen refresh.
-        with m.wglink_activity.because(m.wglink_activity.CAUSE_TICK):
-            m._on_watch_tick()
-        report = json.loads((ipc / '.fusion-status.json').read_text())
-        assert report['diagnostics']['recentOutcomes'][-1]['outcome'] == 'applied'
-        [link] = report['document']['links']
-        assert (link['documentSignatureHash'] or '') == signature
-        assert link['localBodyState'] != 'unknown'
-        assert report['diagnostics']['lastTickMs']['geometry_refresh_pending'] is False
-        assert m._geometry_refresh_pending is None
-        assert m.wglink_activity.LOG.counts()['geometry_measurement'] == {'command:wg-send': 1}
-        # Idle ticks must not repeat the command's measurement.
-        with m.wglink_activity.because(m.wglink_activity.CAUSE_TICK):
-            m._on_watch_tick()
-        assert m.wglink_activity.LOG.counts()['geometry_measurement'] == {'command:wg-send': 1}
-    finally:
-        m.stop(None)
-
-
 def test_recent_outcomes_have_a_bounded_lifetime_without_losing_delayed_receipts(monkeypatch, tmp_path):
     f, ipc, _, _ = _running(monkeypatch, tmp_path, 'WGLink_outcome_lifetime')
     m = f.module
@@ -592,7 +559,7 @@ def test_created_document_without_active_design_is_terminal_and_created_once(mon
         m.stop(None)
 
 
-@pytest.mark.parametrize('carrier', ['followup', 'tick'])
+@pytest.mark.parametrize('carrier', ['followup'])
 @pytest.mark.parametrize('edit_type', ['Sketch', 'BaseFeature', 'FormFeature', 'Unknown', None])
 def test_design_edit_sessions_defer_both_handoff_carriers(monkeypatch, tmp_path, carrier, edit_type):
     f, ipc, bundles, _ = _running(monkeypatch, tmp_path, 'WGLink_wg_edit_' + carrier + str(edit_type))
@@ -602,11 +569,8 @@ def test_design_edit_sessions_defer_both_handoff_carriers(monkeypatch, tmp_path,
         f.design.activeEditObject = (types.SimpleNamespace(objectType='adsk::fusion::' + edit_type)
                                      if edit_type else None)
         def deliver():
-            if carrier == 'tick':
-                m._on_watch_tick()
-            else:
-                _poll(m)
-                _deliver_every_event(f.app)
+            _poll(m)
+            _deliver_every_event(f.app)
         deliver()
         assert not writes and (ipc / '.fusion-handoffs/req-1.json').exists()
         assert not m._handoff_attempted_id
@@ -754,7 +718,7 @@ def test_idle_gate_checks_workspace_and_active_tabs(monkeypatch, tmp_path, works
         f.module.stop(None)
 
 
-@pytest.mark.parametrize('carrier', ['followup', 'tick'])
+@pytest.mark.parametrize('carrier', ['followup'])
 @pytest.mark.parametrize('tab', ['SurfaceTab', 'BasefeatureSurfaceTab', 'TSplineTab', 'UnknownTab'])
 def test_unproven_design_edit_tabs_leave_handoff_unclaimed(monkeypatch, tmp_path, carrier, tab):
     f, ipc, bundles, _ = _running(monkeypatch, tmp_path, 'WGLink_edit_tab_' + carrier + tab)
@@ -767,11 +731,8 @@ def test_unproven_design_edit_tabs_leave_handoff_unclaimed(monkeypatch, tmp_path
         request = ipc / '.fusion-handoffs/req-1.json'
         before = request.read_bytes()
         def deliver():
-            if carrier == 'tick':
-                m._on_watch_tick()
-            else:
-                _poll(m)
-                _deliver_every_event(f.app)
+            _poll(m)
+            _deliver_every_event(f.app)
         deliver()
         assert not writes and request.read_bytes() == before
         assert m._handoff_attempted_id is None
@@ -921,30 +882,6 @@ def test_failed_followup_event_keeps_job_and_retries_delivery(monkeypatch, tmp_p
         m.stop(None)
 
 
-def test_watch_tick_reuses_snapshot_until_a_request_runs(monkeypatch, tmp_path):
-    f, ipc, bundles, _ = _running(monkeypatch, tmp_path, 'WGLink_wg_tick_snapshot')
-    m = f.module
-    try:
-        read = m._fusion_snapshot
-        snapshots = []
-        def snapshot():
-            result = read()
-            snapshots.append(result)
-            return result
-        monkeypatch.setattr(m, '_fusion_snapshot', snapshot)
-        m._on_watch_tick()
-        assert len(snapshots) == 1
-        writes, _ = _submit(monkeypatch, f, ipc, bundles)
-        snapshots.clear()
-        m._on_watch_tick()
-        assert len(writes) == 1
-        assert snapshots[0]['document_id'] != snapshots[-1]['document_id']
-        report = json.loads((ipc / '.fusion-status.json').read_text())
-        assert report['document']['id'] == snapshots[-1]['document_id']
-    finally:
-        m.stop(None)
-
-
 @pytest.mark.parametrize('block', ['read', 'bundle_folder', 'selection'])
 def test_transient_idle_result_retries_the_unchanged_valid_file(monkeypatch, tmp_path, block):
     f, ipc, bundles, _ = _running(monkeypatch, tmp_path, 'WGLink_wg_transient_' + block)
@@ -984,7 +921,7 @@ def test_transient_idle_result_retries_the_unchanged_valid_file(monkeypatch, tmp
         m.stop(None)
 
 
-@pytest.mark.parametrize('carrier', ['followup', 'tick'])
+@pytest.mark.parametrize('carrier', ['followup'])
 @pytest.mark.parametrize('invalid', ['json', 'schema', 'sequence', 'bundle'])
 def test_proven_unusable_request_reports_a_correlated_terminal_refusal(monkeypatch, tmp_path, carrier, invalid):
     f, ipc, bundles, _ = _running(monkeypatch, tmp_path, 'WGLink_wg_invalid_' + carrier + invalid)
@@ -999,11 +936,8 @@ def test_proven_unusable_request_reports_a_correlated_terminal_refusal(monkeypat
             payload[{'schema': 'schemaVersion', 'sequence': 'deliverySequence', 'bundle': 'bundlePath'}[invalid]] = (
                 'wrong' if invalid != 'bundle' else str(tmp_path / 'outside/horn.wglink'))
             request.write_text(json.dumps(payload))
-        if carrier == 'tick':
-            m._on_watch_tick()
-        else:
-            _poll(m)
-            _deliver_every_event(f.app)
+        _poll(m)
+        _deliver_every_event(f.app)
         assert not writes and not list(request.parent.iterdir())
         report = json.loads((ipc / '.fusion-status.json').read_text())
         receipt = report['diagnostics']['recentOutcomes'][-1]

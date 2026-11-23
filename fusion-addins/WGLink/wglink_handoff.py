@@ -21,11 +21,12 @@ else:
     import wglink_status
 
 REQUEST_SCHEMA_VERSION = wglink_protocol.FUSION_REQUEST_DELIVERY_VERSION
+# WG-initiated return requests are retired in the add-in: nothing runs them.
+# Their reader stays because WG's packaged-pair test still loads it, and so
+# that a claim an older add-in left in this folder is still settled.
 RETURN_REQUESTS_DIRECTORY = ".fusion-return-requests"
 HANDOFFS_DIRECTORY = ".fusion-handoffs"
 SEQUENCE_FIELD = "deliverySequence"
-LEGACY_HANDOFF_FILENAME = ".fusion-handoff.json"
-LEGACY_RETURN_REQUEST_FILENAME = ".fusion-return-request.json"
 CLAIM_PREFIX = ".wglink-claim-"
 # Opening a tab is an immediate action, not a mutation to replay after restart.
 # The atomic request file records its publication time even for older publishers.
@@ -517,29 +518,6 @@ def bind_handoff_destination(handoff: PendingHandoff, document_id: str | None) -
     wglink_status.write_status_record(path.parent, path.name, {
         **payload, "recoveryDocumentId": document_id,
     })
-
-
-def outdated_wg_requests(ipc_folder: Path) -> list[str]:
-    """Requests an older WG wrote: a single-slot marker, or another schema.
-
-    None of them is ever run. The capability file is not consulted: a WG that
-    speaks version 3 removes such files at its start, before it advertises, so
-    one beside a "3" was written after that -- by an older WG running on the
-    same data folder since a downgrade, which never rewrites the file.
-    """
-
-    folder = Path(ipc_folder)
-    found = [
-        name
-        for name in (LEGACY_HANDOFF_FILENAME, LEGACY_RETURN_REQUEST_FILENAME)
-        if (folder / name).is_file()
-    ]
-    for directory in (HANDOFFS_DIRECTORY, RETURN_REQUESTS_DIRECTORY):
-        for path in _request_files(folder / directory):
-            payload = _read_json(path)
-            if isinstance(payload, Mapping) and payload.get("schemaVersion") != REQUEST_SCHEMA_VERSION:
-                found.append(f"{directory}/{path.name}")
-    return found
 
 
 def claim_request(pending: _Pending) -> _Pending | None:
