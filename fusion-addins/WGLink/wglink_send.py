@@ -1273,68 +1273,6 @@ def inspect_scope(app: object, options: dict[str, Any] | None = None,
     }
 
 
-def _merge_bounds(
-    bounds: dict[str, list[float]] | None, entity: object
-) -> dict[str, list[float]] | None:
-    """Grow a millimetre bounding box by one body's or face's own box."""
-
-    try:
-        box = entity.boundingBox
-        low = [
-            float(box.minPoint.x) * 10.0,
-            float(box.minPoint.y) * 10.0,
-            float(box.minPoint.z) * 10.0,
-        ]
-        high = [
-            float(box.maxPoint.x) * 10.0,
-            float(box.maxPoint.y) * 10.0,
-            float(box.maxPoint.z) * 10.0,
-        ]
-    except Exception:  # noqa: BLE001 - an unreadable box only narrows the advice
-        return bounds
-    if not all(math.isfinite(value) for value in (*low, *high)):
-        return bounds
-    if bounds is None:
-        return {"min": low, "max": high}
-    return {
-        "min": [min(bounds["min"][axis], low[axis]) for axis in range(3)],
-        "max": [max(bounds["max"][axis], high[axis]) for axis in range(3)],
-    }
-
-
-def _source_faces(
-    records: list[dict[str, Any]],
-    included_bodies: list[object],
-    retained_fractions: dict[str, float] | None = None,
-) -> list[object]:
-    """Every face the export would treat as a source, linked or painted."""
-
-    fractions = retained_fractions or {}
-    faces: list[object] = []
-    seen: set[tuple[str, object]] = set()
-    for record in records:
-        try:
-            claimed = _throat_faces(
-                record, fractions.get(str(record["instance_id"]), 1.0)
-            )
-        except wglink_core.WgLinkError:
-            continue
-        for face in claimed:
-            key = _face_key(face)
-            if key not in seen:
-                seen.add(key)
-                faces.append(face)
-    for body in included_bodies:
-        for face in wglink_core._items(getattr(body, "faces", None)):
-            if _face_role(face) is None:
-                continue
-            key = _face_key(face)
-            if key not in seen:
-                seen.add(key)
-                faces.append(face)
-    return faces
-
-
 def preflight_scope(app: object, options: dict[str, Any] | None = None,
                     *, authoring_context: dict[str, Any] | None = None,
                     inventory: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1377,8 +1315,6 @@ def preflight_scope(app: object, options: dict[str, Any] | None = None,
         "domain": None,
         "domain_error": None,
         "cut_provenance": [],
-        "bounds_mm": None,
-        "source_bounds_mm": None,
         "fem_regions": [],
         "fem_region_error": None,
         # The rest of the preflight draft (wglink_protocol.preflight_findings).
@@ -1540,14 +1476,6 @@ def preflight_scope(app: object, options: dict[str, Any] | None = None,
         authoring_context["drawn_fraction"] = drawn
     elif report["source_error"] is None:
         _preview_mesh(report, design, sources, included_bodies, source_face_keys, drawn_fraction=drawn)
-    bounds = None
-    for body in measured_bodies:
-        bounds = _merge_bounds(bounds, body)
-    report["bounds_mm"] = bounds
-    source_bounds = None
-    for face in _source_faces(records, included_bodies, fractions):
-        source_bounds = _merge_bounds(source_bounds, face)
-    report["source_bounds_mm"] = source_bounds
     return report
 
 

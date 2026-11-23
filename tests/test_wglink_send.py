@@ -593,11 +593,8 @@ def test_preflight_gathers_the_numbers_the_send_dialog_previews(
         {"role": "LF", "area_mm2": 250.0, "face_count": 1, "instance_id": None}
     ]
     assert report["scope_error"] is None and report["source_error"] is None
-    # Fusion reports centimetres; every number here is millimetres.
-    assert report["bounds_mm"] == {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]}
-    assert report["source_bounds_mm"] == {
-        "min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 0.0]
-    }
+    # Nothing read the model or source bounds, so preflight no longer measures them.
+    assert "bounds_mm" not in report and "source_bounds_mm" not in report
 
 
 def test_preflight_reports_a_missing_source_instead_of_raising_it(
@@ -616,7 +613,6 @@ def test_preflight_reports_a_missing_source_instead_of_raising_it(
     findings = send_module.wglink_protocol.preflight_findings(report)
     assert [finding["code"] for finding in findings] == ["no_drive"]
     assert findings[0]["severity"] == "block"
-    assert report["source_bounds_mm"] is None
 
 
 def test_preflight_accepts_the_only_visible_surface_body_as_the_exterior_shell(
