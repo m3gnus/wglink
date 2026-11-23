@@ -3175,22 +3175,23 @@ def _send_selecting(send_module, tmp_path, monkeypatch, design, app, occurrence)
 def test_equivalent_fusion_wrappers_are_compared_by_entity_token(send_module):
     """Two handles on one entity are one entity; two entities never are.
 
-    Fusion's own identity for a live entity is its ``entityToken``, so that is
-    what decides. An entity with no readable token falls back to the object,
-    because an empty token must not make two unknowns look equal.
+    Send uses core's ``_same_live_entity``: Fusion's own wrapper equality for
+    Fusion objects, else the ``entityToken``. An entity with no readable token
+    falls back to the object, because an empty token must not make two
+    unknowns look equal.
     """
 
     left, twin = body("shell"), body("shell")
     assert left is not twin and left.entityToken == twin.entityToken
 
-    assert send_module._same_entity(left, twin) is True
-    assert send_module._same_entity(left, body("other")) is False
-    assert send_module._same_entity(None, left) is False
-    assert send_module._same_entity(left, None) is False
+    assert send_module._same_live_entity(left, twin) is True
+    assert send_module._same_live_entity(left, body("other")) is False
+    assert send_module._same_live_entity(None, left) is False
+    assert send_module._same_live_entity(left, None) is False
 
     tokenless = types.SimpleNamespace()
-    assert send_module._same_entity(tokenless, tokenless) is True
-    assert send_module._same_entity(tokenless, types.SimpleNamespace()) is False
+    assert send_module._same_live_entity(tokenless, tokenless) is True
+    assert send_module._same_live_entity(tokenless, types.SimpleNamespace()) is False
 
 
 def test_a_fresh_wrapper_for_the_selected_occurrence_is_still_that_occurrence(

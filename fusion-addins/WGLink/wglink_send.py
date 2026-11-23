@@ -1749,32 +1749,6 @@ def _strict_matrix_rows(matrix: object, instance_id: str) -> list[list[float]]:
         raise wglink_text.problem("link_placement", f"Waveguide Generator instance {instance_id!r} has an unreadable occurrence transform: {exc}.") from exc
 
 
-def _same_entity(left: object, right: object) -> bool:
-    """True when two handles denote the same Fusion entity.
-
-    Fusion hands out equivalent but *distinct* Python wrappers for one entity:
-    the occurrence a token lookup returns need not be the object the UI
-    selection produced, even though both name the same placement. Comparing
-    them with ``is`` therefore makes a refusal depend on whether a given Fusion
-    build happened to reuse the wrapper, which is not something this add-in can
-    observe. ``entityToken`` is Fusion's own published identity for exactly
-    this comparison, so it is what is compared.
-
-    An entity with no readable token falls back to object identity rather than
-    to an empty-string match -- two different unreadable entities must never
-    look equal, because equality here is what grants the identity transform.
-    """
-
-    if left is None or right is None:
-        return False
-    if left is right:
-        return True
-    left_token = wglink_core._entity_token(left)
-    if not left_token:
-        return False
-    return left_token == wglink_core._entity_token(right)
-
-
 def _matching_occurrences(design: object, record: dict[str, Any]) -> list[object]:
     payload = record.get("payload", {})
     token = str(payload.get("occurrence_token") or "")
@@ -1814,7 +1788,7 @@ def _strict_assembly_from_link(
     instance_id = str(record["instance_id"])
     if selected_occurrence is not None:
         occurrences = _matching_occurrences(design, record)
-        if len(occurrences) == 1 and _same_entity(occurrences[0], selected_occurrence):
+        if len(occurrences) == 1 and _same_live_entity(occurrences[0], selected_occurrence):
             return [
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0, 0.0],
