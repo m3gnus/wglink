@@ -1257,6 +1257,19 @@ def test_select_rays_invariants(points, count):
     assert plan.ray_indices == rays
 
 
+@pytest.mark.parametrize("offset_mm", [2e-6, 1e-5, 1e-3])
+def test_a_near_repeat_within_the_ring_spacing_is_not_a_corner(offset_mm):
+    """A near-repeat microns from its neighbour (a morph shrinking an edge) is
+    one point, relative to the ring's spacing: no pair of false corners."""
+
+    from wglink_bundle import _ray_turns_degrees, select_rays
+
+    circle = _circle_rings(128)
+    circle[5] = [[x + offset_mm, y, z] for x, y, z in circle[4]]
+    assert max(_ray_turns_degrees(circle)) < 20.0
+    assert select_rays(circle, 32) == tuple(range(0, 128, 4))
+
+
 def test_curvature_section_plan_selects_a_sharp_knee_deterministically():
     n_phi = 12
     n_length = 9

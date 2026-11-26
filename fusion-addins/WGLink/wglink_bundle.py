@@ -1241,34 +1241,49 @@ def effective_parameters(bundle: Bundle, prefix: str) -> dict[str, Parameter]:
 #: it. Smooth sampling turns a few degrees per ray (5-12 measured on WG's CAD
 #: grids); a sharp rectangle corner turns 90.
 CORNER_TURN_DEGREES = 20.0
-#: Ring points closer than this (mm) are one point: a corner written twice is
-#: one corner, and a near-repeat is not a corner.
+#: Ring points closer than this (mm), or closer than ``COINCIDENT_FRACTION``
+#: of their station's median ring chord when that is larger, are one point: a
+#: corner written twice is one corner, and a near-repeat is not a corner.
 COINCIDENT_MM = 1e-6
+#: The near-repeat limit relative to the ring's own spacing: 1e-3 of a 5.6 mm
+#: median chord (112 rays at r = 100 mm) is 5.6 um. An edge a morph shrinks to
+#: 1e-4..1e-2 mm would otherwise turn twice and keep two fit points a few
+#: microns apart, which Fusion's fitted spline handles poorly.
+COINCIDENT_FRACTION = 1e-3
 #: Turns are compared at this many decimals of a degree, so equally sharp
 #: corners tie exactly (and break by index) whatever libm computed them.
 TURN_DECIMALS = 3
 
 
+def _coincidence_limit(ring: Sequence[Sequence[float]]) -> float:
+    """The distance (mm) under which two points of one station ring are one point."""
+
+    chords = sorted(math.dist(ring[ray - 1], ring[ray]) for ray in range(len(ring)))
+    return max(COINCIDENT_MM, COINCIDENT_FRACTION * chords[len(chords) // 2])
+
+
 def _ray_turns_degrees(points: Sequence[Sequence[Sequence[float]]]) -> list[float]:
     """Each ray's largest turning angle over all stations, rounded to ``TURN_DECIMALS``.
 
-    A point within ``COINCIDENT_MM`` of its ring predecessor repeats it: it
-    does not turn, and the predecessor measures its turn past it.
+    A point within the station's coincidence limit (``_coincidence_limit``)
+    of its ring predecessor repeats it: it does not turn, and the predecessor
+    measures its turn past it.
     """
 
     n_phi = len(points)
     turns = [0.0] * n_phi
     for station in range(len(points[0])):
         ring = [[float(value) for value in points[ray][station]] for ray in range(n_phi)]
+        limit = _coincidence_limit(ring)
         for ray in range(n_phi):
             here, before = ring[ray], ring[ray - 1]
-            if math.dist(before, here) <= COINCIDENT_MM:
+            if math.dist(before, here) <= limit:
                 continue
             after = next(
                 (
                     ring[(ray + step) % n_phi]
                     for step in range(1, n_phi)
-                    if math.dist(ring[(ray + step) % n_phi], here) > COINCIDENT_MM
+                    if math.dist(ring[(ray + step) % n_phi], here) > limit
                 ),
                 None,
             )

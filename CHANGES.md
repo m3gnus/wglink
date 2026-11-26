@@ -31,6 +31,9 @@
   refusals that pointed at them now say what to do in Fusion or WG instead
   (move the model back into WG's CAD exchange folder or send it to CAD again,
   then Update).
+- Two ring points closer than a thousandth of their ring's median spacing
+  (not only closer than 1e-6 mm) count as one point, so a mouth edge that a
+  morph shrinks to a few microns no longer makes two false corners.
 - Insert and Update keep every sharp corner of the model's rings (a rectangular mouth, an enclosure edge)
   when they thin Waveguide Generator's grid to Fusion's 64-point ring, and spread the remaining points
   between them. Insert now uses the full 64 points; it used to thin by a power of two (for example 36 of
