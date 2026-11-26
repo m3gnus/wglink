@@ -37,12 +37,16 @@
   count (64 for a new Insert) and still through every sharp corner. The
   lofted body is then as symmetric as the design; before, most fit points had
   no mirror partner, and the loft was up to about 0.1-0.6 mm off its own
-  mirror image, enough to cost a symmetry plane in WG. An Update of an
+  mirror image (about a third of WG's symmetry tolerance on a current
+  design; on some older, coarser designs enough to cost a symmetry plane in
+  WG). A corner written twice still gets one fit point. An Update of an
   existing link keeps its point count, but its surfaces move by up to a few
   tenths of a millimetre toward the symmetric fit. A grid that does not
   mirror, or whose point count cannot be split symmetrically with every
   corner kept (for example an odd count about both planes), gets the same fit
-  points as before; an odd count falls back to the one plane it can keep.
+  points as before. A count that only one plane can keep (an odd count on a
+  quarter design) mirrors about x = 0 (left/right) first, the plane a BEAT or
+  ground-plane solve can still use.
 - Two ring points closer than a thousandth of their ring's median spacing
   (not only closer than 1e-6 mm) count as one point, so a mouth edge that a
   morph shrinks to a few microns no longer makes two false corners.

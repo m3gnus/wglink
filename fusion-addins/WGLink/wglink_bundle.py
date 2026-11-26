@@ -1248,9 +1248,10 @@ CORNER_TURN_DEGREES = 20.0
 #: corner written twice is one corner, and a near-repeat is not a corner.
 COINCIDENT_MM = 1e-6
 #: The near-repeat limit relative to the ring's own spacing: 1e-3 of a 5.6 mm
-#: median chord (112 rays at r = 100 mm) is 5.6 um. An edge a morph shrinks to
-#: 1e-4..1e-2 mm would otherwise turn twice and keep two fit points a few
-#: microns apart, which Fusion's fitted spline handles poorly.
+#: median chord (112 rays at r = 100 mm) is 5.6 um. An edge a morph shrinks
+#: below that (WG morphs leave about 1e-4..1e-2 mm) would otherwise turn twice
+#: and keep two fit points a few microns apart, which Fusion's fitted spline
+#: handles poorly.
 COINCIDENT_FRACTION = 1e-3
 #: Turns are compared at this many decimals of a degree, so equally sharp
 #: corners tie exactly (and break by index) whatever libm computed them.
@@ -1269,19 +1270,26 @@ def _coincidence_limit(ring: Sequence[Sequence[float]]) -> float:
     return max(COINCIDENT_MM, COINCIDENT_FRACTION * chords[len(chords) // 2])
 
 
-def _ray_turns_degrees(points: Sequence[Sequence[Sequence[float]]]) -> list[float]:
-    """Each ray's largest turning angle over all stations, rounded to ``TURN_DECIMALS``.
+def _station_turns(
+    points: Sequence[Sequence[Sequence[float]]],
+) -> tuple[list[list[float]], list[float]]:
+    """Each station's ray turning angles (degrees, rounded to ``TURN_DECIMALS``)
+    and its coincidence limit (``_coincidence_limit``).
 
-    A point within the station's coincidence limit (``_coincidence_limit``)
-    of its ring predecessor repeats it: it does not turn, and the predecessor
-    measures its turn past it.
+    A point within the station's coincidence limit of its ring predecessor
+    repeats it: it does not turn, and the predecessor measures its turn past
+    it.
     """
 
     n_phi = len(points)
-    turns = [0.0] * n_phi
+    station_turns: list[list[float]] = []
+    limits: list[float] = []
     for station in range(len(points[0])):
         ring = [[float(value) for value in points[ray][station]] for ray in range(n_phi)]
         limit = _coincidence_limit(ring)
+        turns = [0.0] * n_phi
+        station_turns.append(turns)
+        limits.append(limit)
         for ray in range(n_phi):
             here, before = ring[ray], ring[ray - 1]
             if math.dist(before, here) <= limit:
@@ -1300,9 +1308,15 @@ def _ray_turns_degrees(points: Sequence[Sequence[Sequence[float]]]) -> list[floa
             outgoing = [after[axis] - here[axis] for axis in range(3)]
             norm = math.sqrt(sum(v * v for v in incoming)) * math.sqrt(sum(v * v for v in outgoing))
             cosine = sum(a * b for a, b in zip(incoming, outgoing)) / norm
-            turn = round(math.degrees(math.acos(max(-1.0, min(1.0, cosine)))), TURN_DECIMALS)
-            turns[ray] = max(turns[ray], turn)
-    return turns
+            turns[ray] = round(math.degrees(math.acos(max(-1.0, min(1.0, cosine)))), TURN_DECIMALS)
+    return station_turns, limits
+
+
+def _ray_turns_degrees(points: Sequence[Sequence[Sequence[float]]]) -> list[float]:
+    """Each ray's largest turning angle over all stations (``_station_turns``)."""
+
+    station_turns, _limits = _station_turns(points)
+    return [max(turns[ray] for turns in station_turns) for ray in range(len(points))]
 
 
 def _even_ray_indices(n_phi: int, count: int) -> tuple[int, ...]:
@@ -1345,30 +1359,39 @@ def _mirror_offsets(points: Sequence[Sequence[Sequence[float]]]) -> dict[int, in
 
     n_phi = len(points)
     n_length = len(points[0])
-    flat = [[float(value) for value in point] for ray in points for point in ray]
-    low = [min(point[axis] for point in flat) for axis in range(3)]
-    high = [max(point[axis] for point in flat) for axis in range(3)]
+    grid = [[tuple(float(value) for value in point) for point in ray] for ray in points]
+    low = list(grid[0][0])
+    high = list(grid[0][0])
+    total = [0.0, 0.0, 0.0]
+    for ray in grid:
+        for point in ray:
+            for axis in range(3):
+                low[axis] = min(low[axis], point[axis])
+                high[axis] = max(high[axis], point[axis])
+                total[axis] += point[axis]
     tolerance = MIRROR_TOLERANCE_FRACTION * math.dist(low, high)
     if tolerance <= 0.0:
         return {}
-    centre = [sum(point[axis] for point in flat) / len(flat) for axis in range(3)]
+    squared = tolerance * tolerance
+    twice_centre = [2.0 * value / (n_phi * n_length) for value in total]
 
-    def mirrored(point: Sequence[float], axis: int) -> list[float]:
-        image = [float(value) for value in point]
-        image[axis] = 2.0 * centre[axis] - image[axis]
-        return image
+    def mirrors(point: tuple[float, ...], image: tuple[float, ...], axis: int) -> bool:
+        # ``point`` mirrored about the plane normal to ``axis`` lands on ``image``.
+        error = [point[k] - image[k] for k in range(3)]
+        error[axis] = twice_centre[axis] - point[axis] - image[axis]
+        return error[0] * error[0] + error[1] * error[1] + error[2] * error[2] <= squared
 
     offsets: dict[int, int] = {}
     last = n_length - 1
     for axis in (0, 1):
-        target = mirrored(points[0][last], axis)
         for offset in range(n_phi):
-            if math.dist(points[offset][last], target) > tolerance:
+            if not mirrors(grid[0][last], grid[offset][last], axis):
                 continue
+            # Each mirror pair (ray, offset - ray) is checked once.
             if all(
-                math.dist(mirrored(points[ray][station], axis), points[(offset - ray) % n_phi][station])
-                <= tolerance
+                mirrors(grid[ray][station], grid[(offset - ray) % n_phi][station], axis)
                 for ray in range(n_phi)
+                if ray <= (offset - ray) % n_phi
                 for station in range(n_length)
             ):
                 offsets[axis] = offset
@@ -1435,8 +1458,9 @@ def _mirror_groups(offsets: Mapping[int, int], n_phi: int) -> list[list[int]]:
     """The mirror groups to try, most symmetric first, as lists of ray-map offsets.
 
     Both planes when they are perpendicular in ray terms (mirroring about one
-    then the other turns the ring by half), then each plane alone, the one
-    through ray 0 first.
+    then the other turns the ring by half), then each plane alone: x = 0
+    (left/right) before y = 0, because it is the plane a BEAT or ground-plane
+    solve can still use when only one survives.
     """
 
     groups: list[list[int]] = []
@@ -1446,12 +1470,15 @@ def _mirror_groups(offsets: Mapping[int, int], n_phi: int) -> list[list[int]]:
         and (offsets[0] - offsets[1]) % n_phi == n_phi // 2
     ):
         groups.append(sorted(offsets.values()))
-    groups.extend([offset] for offset in sorted(offsets.values()))
+    singles = dict.fromkeys(offsets[axis] for axis in (0, 1) if axis in offsets)
+    groups.extend([offset] for offset in singles)
     return groups
 
 
 def _mirrored_selection(
-    turns: Sequence[float],
+    points: Sequence[Sequence[Sequence[float]]],
+    station_turns: Sequence[Sequence[float]],
+    limits: Sequence[float],
     count: int,
     offsets: Sequence[int],
     n_phi: int,
@@ -1464,9 +1491,14 @@ def _mirrored_selection(
     the arc's end rays count half as often as its inner ones; the budget
     decides which end rays are kept, preferring both, then the one at the
     arc's start (ray 0 when a plane passes through it). Every corner is kept
-    (corners mirror onto corners: a ray's turn is the largest in its mirror
-    orbit). None when the budget cannot be met exactly with every corner
-    kept, so the caller tries a smaller group.
+    with its whole mirror orbit, so corners mirror onto corners even when a
+    mirror image turns a hair under ``CORNER_TURN_DEGREES``. A corner written
+    twice (or a micron edge) turns on the first copy in ring order, which the
+    mirror reverses, so an orbit with a ray coincident with an already kept
+    corner, at a station where it turns, is the same corner and is skipped:
+    one fit point per corner, as on an unmirrored grid. None when the budget
+    cannot be met exactly with every corner kept, so the caller tries a
+    smaller group.
     """
 
     def orbit(ray: int) -> set[int]:
@@ -1482,18 +1514,39 @@ def _mirrored_selection(
         return seen
 
     group_order = 2 * len(offsets)
-    symmetric_turns = [max(turns[image] for image in orbit(ray)) for ray in range(n_phi)]
+    corners: set[int] = set()
+    for ray in range(n_phi):
+        turning = [
+            station
+            for station, turns in enumerate(station_turns)
+            if turns[ray] > CORNER_TURN_DEGREES
+        ]
+        if not turning or ray in corners:
+            continue
+        images = orbit(ray)
+        if any(
+            math.dist(points[image][station], points[other][station]) <= limits[station]
+            for station in turning
+            for image in images
+            for other in images
+            if image < other
+        ):
+            return None  # a corner written twice across a plane: its copies mirror each other
+        if not any(
+            math.dist(points[image][station], points[kept][station]) <= limits[station]
+            for station in turning
+            for image in images
+            for kept in corners
+        ):
+            corners |= images
     planes = sorted({(offset + shift) % (2 * n_phi) for offset in offsets for shift in (0, n_phi)})
     start = 0 if 0 in planes else next((plane for plane in planes if plane % 2 == 0), planes[0])
     stop = start + 2 * n_phi // group_order
     ends = [ray for ray in (start // 2, stop // 2) if 2 * ray in (start, stop)]
     inner = [ray for ray in range(start // 2, stop // 2 + 1) if start < 2 * ray < stop]
 
-    def is_corner(ray: int) -> bool:
-        return symmetric_turns[ray % n_phi] > CORNER_TURN_DEGREES
-
-    inner_corners = [ray for ray in inner if is_corner(ray)]
-    forced = {ray for ray in ends if is_corner(ray)}
+    inner_corners = [ray for ray in inner if ray % n_phi in corners]
+    forced = {ray for ray in ends if ray % n_phi in corners}
     for size in range(len(ends), -1, -1):
         for kept_ends in combinations(ends, size):
             if not forced <= set(kept_ends):
@@ -1552,9 +1605,10 @@ def select_rays(
         return tuple(range(n_phi))
     if inner_points is None:
         return _even_ray_indices(n_phi, count)
-    turns = _ray_turns_degrees(inner_points)
+    station_turns, limits = _station_turns(inner_points)
+    turns = [max(station[ray] for station in station_turns) for ray in range(n_phi)]
     for group in _mirror_groups(_mirror_offsets(inner_points), n_phi):
-        rays = _mirrored_selection(turns, count, group, n_phi)
+        rays = _mirrored_selection(inner_points, station_turns, limits, count, group, n_phi)
         if rays is not None:
             return rays
     kept = _corner_rays(turns, count)

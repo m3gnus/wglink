@@ -1263,6 +1263,7 @@ def _superellipse_rings(
     *,
     phase: float = 0.0,
     lopsided: float = 0.0,
+    tall: float = 0.0,
     centre: tuple[float, float] = (0.0, 0.0),
 ) -> list:
     """A round throat morphing into a rounded-rectangle mouth, WG style.
@@ -1270,8 +1271,9 @@ def _superellipse_rings(
     Ray ``i`` sits at angle ``2 pi (i + phase) / n_phi``: ``phase`` 0 puts a
     ray on every mirror plane when ``n_phi`` is a multiple of four, 0.5 puts
     the planes between rays. ``lopsided`` stretches +x only (one mirror
-    plane left, about y = 0). ``centre`` offsets the whole grid (an old link's
-    vertical offset).
+    plane left, about y = 0); ``tall`` stretches +y only (one plane left,
+    about x = 0). ``centre`` offsets the whole grid (an old link's vertical
+    offset).
     """
 
     rings = []
@@ -1287,10 +1289,22 @@ def _superellipse_rings(
             a, b = 20.0 + 160.0 * t, 20.0 + 110.0 * t
             if cos > 0.0:
                 a *= 1.0 + lopsided
+            if sin > 0.0:
+                b *= 1.0 + tall
             x = a * math.copysign(abs(cos) ** (2.0 / power), cos)
             y = b * math.copysign(abs(sin) ** (2.0 / power), sin)
             stations.append([x + centre[0], y + centre[1], 120.0 * t])
         rings.append(stations)
+    return rings
+
+
+def _lens_rings(n_phi: int) -> list:
+    """The 188-ray superellipse with sharp points pulled out on x = 0 (top
+    and bottom rays), so its only corners lie on that mirror plane."""
+
+    rings = _superellipse_rings(n_phi)
+    for ray in (n_phi // 4, 3 * n_phi // 4):
+        rings[ray] = [[x, 1.3 * y, z] for x, y, z in rings[ray]]
     return rings
 
 
@@ -1321,8 +1335,21 @@ def _mirrors(rays: tuple[int, ...], n_phi: int, offset: int) -> bool:
         # An odd ray count mirrors about y = 0 only; ray 0 is its one on-plane ray.
         (_superellipse_rings(101), 63, (0,), (0,)),
         (_superellipse_rings(101), 64, (0,), ()),
-        # An odd budget cannot mirror both ways: it mirrors about y = 0.
-        (_superellipse_rings(188), 63, (0,), (0,)),
+        # An odd budget cannot mirror both ways: it keeps x = 0 (left/right),
+        # the plane BEAT and ground-plane solves can still use.
+        (_superellipse_rings(188), 63, (94,), (47,)),
+        # Only x = 0 mirrors (top/bottom differ): even and odd budgets, and
+        # 90 rays, whose x = 0 plane falls between rays (the arc starts at
+        # an odd doubled position).
+        (_superellipse_rings(188, tall=0.3), 64, (94,), (47, 141)),
+        (_superellipse_rings(188, tall=0.3), 63, (94,), (47,)),
+        (_superellipse_rings(90, tall=0.3), 64, (45,), ()),
+        # 101 rays starting one step round: the ray map's offset is 99 (odd),
+        # so the arc starts past n_phi and its rays wrap around.
+        (_superellipse_rings(101, phase=1.0), 63, (99,), (100,)),
+        # Corners only on x = 0 with a 4k+2 budget: the arc keeps its end
+        # ray on x = 0, not ray 0.
+        (_lens_rings(188), 62, (94, 0), (47, 141)),
     ],
 )
 def test_a_mirrored_grid_gets_mirrored_fit_rays(points, count, offsets, on_plane):
@@ -1364,8 +1391,8 @@ def test_the_mirrored_selection_spreads_the_budget_evenly():
         ((0, 24, 48, 72), 64, (48, 0)),
         ((0, 24, 48, 72), 4, (48, 0)),
         # A 4k+2 budget cannot keep both on-plane corner pairs in a quarter,
-        # so the selection mirrors about one plane and keeps every corner.
-        ((0, 24, 48, 72), 62, (0,)),
+        # so the selection mirrors about one plane (x = 0) and keeps every corner.
+        ((0, 24, 48, 72), 62, (48,)),
     ],
 )
 def test_corners_on_the_mirror_planes_are_kept(corners, count, expected_offsets):
@@ -1421,6 +1448,17 @@ def test_a_grid_that_does_not_mirror_keeps_the_plain_selection():
     assert _mirror_offsets(nudged) == {}
 
 
+def test_a_mirrored_grid_no_mirrored_choice_fits_keeps_the_plain_selection():
+    """Both planes between rays (no on-plane ray) and an odd budget: neither
+    the quarter nor either half can hold 63 rays, so the plain selection."""
+
+    from wglink_bundle import _mirror_offsets, select_rays
+
+    points = _superellipse_rings(96, phase=0.5)
+    assert len(_mirror_offsets(points)) == 2
+    assert select_rays(points, 63) == tuple(index * 96 // 63 for index in range(63))
+
+
 def test_fill_ties_follow_the_ieee_remainder_then_position():
     """Corners at rays 0, 2 and 4 of a 12-ray scalene triangle, 6 points:
     the gaps hold 1, 1 and 7 rays, so the 3 fill rays share 1/3, 1/3, 7/3.
@@ -1436,6 +1474,49 @@ def test_fill_ties_follow_the_ieee_remainder_then_position():
     points = [[[x, y, float(station)] for station in range(3)] for x, y in ring]
     assert _mirror_offsets(points) == {}
     assert select_rays(points, 6) == (0, 2, 4, 6, 8, 10)
+
+
+def _square_with_doubled_corners(eps: float, per_edge: int = 12) -> list:
+    """A 200 mm square mouth, ray 0 on +x, each corner written twice (the
+    second copy ``eps`` mm off), so it mirrors about both planes."""
+
+    def edge(a, b, k):
+        return [(a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k) for j in range(k)]
+
+    ring = edge((100.0, 0.0), (100.0, 100.0), per_edge)
+    ring += [(100.0 + eps, 100.0)] + edge((100.0, 100.0), (-100.0, 100.0), 2 * per_edge)
+    ring += [(-100.0, 100.0 + eps)] + edge((-100.0, 100.0), (-100.0, -100.0), 2 * per_edge)
+    ring += [(-100.0 - eps, -100.0)] + edge((-100.0, -100.0), (100.0, -100.0), 2 * per_edge)
+    ring += [(100.0, -100.0 - eps)] + edge((100.0, -100.0), (100.0, 0.0), per_edge)
+    return [[[x * (1 + 0.5 * s), y * (1 + 0.5 * s), 10.0 * s] for s in range(3)] for x, y in ring]
+
+
+@pytest.mark.parametrize("eps", [0.0, 1e-7, 1e-4])
+def test_a_doubled_corner_on_a_mirrored_grid_gets_one_fit_ray(eps):
+    """The mirror reverses ring order, and a doubled corner turns on its first
+    copy, so each mirror image of a corner turns on the other copy. The
+    selection still keeps one ray per corner, mirrored, never both copies."""
+
+    from wglink_bundle import _coincidence_limit, _mirror_offsets, select_rays
+
+    points = _square_with_doubled_corners(eps)
+    n_phi = len(points)
+    offsets = _mirror_offsets(points)
+    assert len(offsets) == 2
+    rays = select_rays(points, 32)
+
+    assert len(rays) == 32
+    for offset in offsets.values():
+        assert _mirrors(rays, n_phi, offset)
+    for station in range(3):
+        ring = [points[ray][station] for ray in range(n_phi)]
+        limit = _coincidence_limit(ring)
+        for corner in ((100.0, 100.0), (-100.0, 100.0), (-100.0, -100.0), (100.0, -100.0)):
+            scale = 1 + 0.5 * station
+            near = [ray for ray in rays if math.dist(ring[ray][:2], (corner[0] * scale, corner[1] * scale)) < 1e-3]
+            assert len(near) == 1, (station, corner, near)
+        kept = [ring[ray] for ray in rays]
+        assert min(math.dist(kept[k - 1], kept[k]) for k in range(len(kept))) > limit
 
 
 @pytest.mark.parametrize("offset_mm", [2e-6, 1e-5, 1e-3])

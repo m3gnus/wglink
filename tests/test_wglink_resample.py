@@ -205,18 +205,21 @@ def test_update_keeps_every_corner_and_the_rays_insert_kept(tmp_path):
         )
 
 
-@pytest.mark.parametrize("point_count", [64, 42])
-def test_update_of_a_mirrored_grid_mirrors_like_insert(tmp_path, point_count):
+@pytest.mark.parametrize(
+    "point_count, centre", [(64, (0.0, 0.0)), (42, (0.0, 0.0)), (64, (0.0, 80.0))]
+)
+def test_update_of_a_mirrored_grid_mirrors_like_insert(tmp_path, point_count, centre):
     """A quarter-symmetric grid (188 rays, rays on both planes) updated into a
     64-point link, and into a 42-point link from before corner-aware rays:
     Update keeps the link's count, samples the rays an Insert would choose,
-    and every resampled ring mirrors about x = 0 and y = 0."""
+    and every resampled ring mirrors about x = 0 and y = 0 (through the axis of
+    a grid an old link lifted 80 mm)."""
 
     from test_wglink_bundle import _superellipse_rings
     from wglink_bundle import plan_sections
 
     module = _load_script()
-    grid_points = _superellipse_rings(188, n_length=4)
+    grid_points = _superellipse_rings(188, n_length=4, centre=centre)
     bundle, grid = _write_bundle(tmp_path / "new.wglink", points=grid_points)
     topology = _write_topology(
         tmp_path / "topology.json", point_count=point_count, positions=[0.0, 0.4, 1.0]
@@ -234,7 +237,7 @@ def test_update_of_a_mirrored_grid_mirrors_like_insert(tmp_path, point_count):
         ring = points[:, section, :]
         for axis in (0, 1):
             image = ring.copy()
-            image[:, axis] *= -1.0
+            image[:, axis] = 2.0 * centre[axis] - image[:, axis]
             nearest = np.min(np.linalg.norm(image[:, None, :] - ring[None, :, :], axis=2), axis=1)
             assert nearest.max() < 1e-9
 
@@ -396,6 +399,39 @@ def test_two_wall_update_keeps_the_outer_walls_corners(tmp_path):
     outer_points = np.asarray(payload["outer_points"])
     for corner in corners:
         assert outer_points[rays.index(corner), 0, :2] == pytest.approx(outer[corner][0][:2], abs=1e-9)
+
+
+def test_two_wall_update_of_a_mirrored_grid_mirrors_both_walls(tmp_path):
+    """An older two-wall link of a quarter-symmetric design: both walls mirror,
+    so the rays mirror and every resampled ring of both walls mirrors about
+    x = 0 and y = 0."""
+
+    from test_wglink_bundle import _superellipse_rings
+
+    module = _load_script()
+    inner = _superellipse_rings(188, n_length=4)
+    outer = [[[1.2 * x, 1.2 * y, z] for x, y, z in ray] for ray in inner]
+    bundle, _grid = _write_bundle(
+        tmp_path / "new.wglink", outer=True, points=inner, outer_override=outer
+    )
+    topology = _write_topology(
+        tmp_path / "topology.json", point_count=64, walls=2, has_outer=True
+    )
+
+    payload = module.build_payload(bundle, topology)
+
+    rays = select_rays(np.concatenate((np.asarray(inner), np.asarray(outer)), axis=1).tolist(), 64)
+    assert {(94 - ray) % 188 for ray in rays} == set(rays) == {(-ray) % 188 for ray in rays}
+    for wall in ("points", "outer_points"):
+        points = np.asarray(payload[wall])
+        assert points.shape[0] == 64
+        for section in range(points.shape[1]):
+            ring = points[:, section, :]
+            for axis in (0, 1):
+                image = ring.copy()
+                image[:, axis] *= -1.0
+                nearest = np.min(np.linalg.norm(image[:, None, :] - ring[None, :, :], axis=2), axis=1)
+                assert nearest.max() < 1e-9, (wall, section, axis)
 
 
 def test_check_points_are_raw_new_grid_points_strictly_between_sections(tmp_path):
