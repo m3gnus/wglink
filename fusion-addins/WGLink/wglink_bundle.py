@@ -13,7 +13,9 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from decimal import Decimal
 import errno
+from fractions import Fraction
 import hashlib
+from itertools import combinations
 import json
 import math
 import os
@@ -1253,6 +1255,11 @@ COINCIDENT_FRACTION = 1e-3
 #: Turns are compared at this many decimals of a degree, so equally sharp
 #: corners tie exactly (and break by index) whatever libm computed them.
 TURN_DECIMALS = 3
+#: A grid mirrors about a plane when every ray's mirror image lands on a ray
+#: within this fraction of the grid's bounding-box diagonal (6e-4 mm on a
+#: 600 mm horn). WG's grids mirror to about 1e-12 mm; anything looser is not
+#: a symmetric design, and its rays are chosen as for any other grid.
+MIRROR_TOLERANCE_FRACTION = 1e-6
 
 
 def _coincidence_limit(ring: Sequence[Sequence[float]]) -> float:
@@ -1302,7 +1309,7 @@ def _even_ray_indices(n_phi: int, count: int) -> tuple[int, ...]:
     return tuple(sorted({index * n_phi // count for index in range(count)}))
 
 
-def _corner_rays(points: Sequence[Sequence[Sequence[float]]], count: int) -> list[int]:
+def _corner_rays(turns: Sequence[float], count: int) -> list[int]:
     """At most ``count`` corner rays, sorted.
 
     Should there be more corners than ``count``, whole sharpness tiers are
@@ -1310,7 +1317,6 @@ def _corner_rays(points: Sequence[Sequence[Sequence[float]]], count: int) -> lis
     index (a coarse regular polygon keeps every other ray, not one side).
     """
 
-    turns = _ray_turns_degrees(points)
     corners = [ray for ray, turn in enumerate(turns) if turn > CORNER_TURN_DEGREES]
     if len(corners) <= count:
         return corners
@@ -1326,6 +1332,194 @@ def _corner_rays(points: Sequence[Sequence[Sequence[float]]], count: int) -> lis
     return sorted(kept)
 
 
+def _mirror_offsets(points: Sequence[Sequence[Sequence[float]]]) -> dict[int, int]:
+    """The grid's mirror planes, as ``{axis: offset}``.
+
+    ``axis`` 0 is the plane normal to x and 1 the plane normal to y, both
+    through the grid's centroid (the horn axis of a symmetric design, whatever
+    the link's frame). ``offset`` names the ray map: about that plane ray
+    ``i`` mirrors onto ray ``(offset - i) % n_phi`` at every station, within
+    ``MIRROR_TOLERANCE_FRACTION`` of the grid's diagonal. A plane that does
+    not mirror the grid is absent.
+    """
+
+    n_phi = len(points)
+    n_length = len(points[0])
+    flat = [[float(value) for value in point] for ray in points for point in ray]
+    low = [min(point[axis] for point in flat) for axis in range(3)]
+    high = [max(point[axis] for point in flat) for axis in range(3)]
+    tolerance = MIRROR_TOLERANCE_FRACTION * math.dist(low, high)
+    if tolerance <= 0.0:
+        return {}
+    centre = [sum(point[axis] for point in flat) / len(flat) for axis in range(3)]
+
+    def mirrored(point: Sequence[float], axis: int) -> list[float]:
+        image = [float(value) for value in point]
+        image[axis] = 2.0 * centre[axis] - image[axis]
+        return image
+
+    offsets: dict[int, int] = {}
+    last = n_length - 1
+    for axis in (0, 1):
+        target = mirrored(points[0][last], axis)
+        for offset in range(n_phi):
+            if math.dist(points[offset][last], target) > tolerance:
+                continue
+            if all(
+                math.dist(mirrored(points[ray][station], axis), points[(offset - ray) % n_phi][station])
+                <= tolerance
+                for ray in range(n_phi)
+                for station in range(n_length)
+            ):
+                offsets[axis] = offset
+                break
+    return offsets
+
+
+def _segment_rays(left: int, right: int, left_plane: bool, right_plane: bool, extra: int) -> list[int]:
+    """``extra`` evenly spaced rays strictly inside one segment of a ring.
+
+    ``left`` and ``right`` are doubled ray positions (ray ``u`` sits at
+    ``2u``; a mirror plane between two rays at an odd value). Each end is a
+    kept ray or, in a mirrored selection, a mirror plane. Spacing assumes the
+    ring continues mirrored past a plane, so a plane end sits half a gap from
+    the nearest fill ray and the mirrored ring is as even as the grid allows.
+    Every result lies strictly inside the segment and no two coincide while
+    ``extra`` does not exceed the segment's rays.
+    """
+
+    width = right - left
+    if not left_plane and not right_plane:
+        return [left // 2 + round(Fraction(j * width, 2 * (extra + 1))) for j in range(1, extra + 1)]
+    if not left_plane:
+        return [left // 2 + round(Fraction(j * width, 2 * extra + 1)) for j in range(1, extra + 1)]
+    if not right_plane:
+        return [right // 2 - round(Fraction(j * width, 2 * extra + 1)) for j in range(1, extra + 1)]
+    return [round(Fraction(left, 2) + Fraction((2 * j - 1) * width, 4 * extra)) for j in range(1, extra + 1)]
+
+
+def _fill_segments(segments: Sequence[tuple[int, int, bool, bool]], remaining: int) -> list[int]:
+    """Spread ``remaining`` rays over ``segments`` by how many rays each holds.
+
+    Each segment is ``(left, right, left_plane, right_plane)`` as in
+    ``_segment_rays``. Returns unwrapped ray indices.
+    """
+
+    interior = [(right - 1) // 2 - left // 2 for left, right, _lp, _rp in segments]
+    total = sum(interior)
+    shares = [remaining * free / total if total else 0.0 for free in interior]
+    extra = [min(int(share), free) for share, free in zip(shares, interior)]
+    # Largest remainder, never more than a segment holds. The remainders are
+    # IEEE doubles, the same on every machine: remainders that are equal as
+    # fractions can differ in the last bit (7/3 - 2 is above 1/3), and the
+    # larger double wins; only exactly equal doubles fall back to position.
+    order = sorted(range(len(segments)), key=lambda k: (-(shares[k] - int(shares[k])), k))
+    while sum(extra) < remaining:
+        progressed = False
+        for k in order:
+            if sum(extra) >= remaining:
+                break
+            if extra[k] < interior[k]:
+                extra[k] += 1
+                progressed = True
+        if not progressed:
+            break
+    return [
+        ray
+        for (left, right, left_plane, right_plane), count in zip(segments, extra)
+        for ray in _segment_rays(left, right, left_plane, right_plane, count)
+    ]
+
+
+def _mirror_groups(offsets: Mapping[int, int], n_phi: int) -> list[list[int]]:
+    """The mirror groups to try, most symmetric first, as lists of ray-map offsets.
+
+    Both planes when they are perpendicular in ray terms (mirroring about one
+    then the other turns the ring by half), then each plane alone, the one
+    through ray 0 first.
+    """
+
+    groups: list[list[int]] = []
+    if (
+        len(offsets) == 2
+        and n_phi % 2 == 0
+        and (offsets[0] - offsets[1]) % n_phi == n_phi // 2
+    ):
+        groups.append(sorted(offsets.values()))
+    groups.extend([offset] for offset in sorted(offsets.values()))
+    return groups
+
+
+def _mirrored_selection(
+    turns: Sequence[float],
+    count: int,
+    offsets: Sequence[int],
+    n_phi: int,
+) -> tuple[int, ...] | None:
+    """``count`` rays closed under the mirrors ``offsets``, or None if they cannot be.
+
+    The rays are chosen in one fundamental arc, from a mirror plane to the
+    next (a quarter of the ring for two planes, a half for one), and mirrored
+    into the rest. A ray on a plane is its own image under that plane, so
+    the arc's end rays count half as often as its inner ones; the budget
+    decides which end rays are kept, preferring both, then the one at the
+    arc's start (ray 0 when a plane passes through it). Every corner is kept
+    (corners mirror onto corners: a ray's turn is the largest in its mirror
+    orbit). None when the budget cannot be met exactly with every corner
+    kept, so the caller tries a smaller group.
+    """
+
+    def orbit(ray: int) -> set[int]:
+        seen = {ray}
+        frontier = [ray]
+        while frontier:
+            current = frontier.pop()
+            for offset in offsets:
+                image = (offset - current) % n_phi
+                if image not in seen:
+                    seen.add(image)
+                    frontier.append(image)
+        return seen
+
+    group_order = 2 * len(offsets)
+    symmetric_turns = [max(turns[image] for image in orbit(ray)) for ray in range(n_phi)]
+    planes = sorted({(offset + shift) % (2 * n_phi) for offset in offsets for shift in (0, n_phi)})
+    start = 0 if 0 in planes else next((plane for plane in planes if plane % 2 == 0), planes[0])
+    stop = start + 2 * n_phi // group_order
+    ends = [ray for ray in (start // 2, stop // 2) if 2 * ray in (start, stop)]
+    inner = [ray for ray in range(start // 2, stop // 2 + 1) if start < 2 * ray < stop]
+
+    def is_corner(ray: int) -> bool:
+        return symmetric_turns[ray % n_phi] > CORNER_TURN_DEGREES
+
+    inner_corners = [ray for ray in inner if is_corner(ray)]
+    forced = {ray for ray in ends if is_corner(ray)}
+    for size in range(len(ends), -1, -1):
+        for kept_ends in combinations(ends, size):
+            if not forced <= set(kept_ends):
+                continue
+            rest = count - (group_order // 2) * size
+            if rest < 0 or rest % group_order:
+                continue
+            budget = rest // group_order
+            if not len(inner_corners) <= budget <= len(inner):
+                continue
+            bounds = (
+                [(start, start // 2 not in kept_ends)]
+                + [(2 * ray, False) for ray in inner_corners]
+                + [(stop, stop // 2 not in kept_ends)]
+            )
+            segments = [
+                (left, right, left_plane, right_plane)
+                for (left, left_plane), (right, right_plane) in zip(bounds, bounds[1:])
+            ]
+            arc = set(kept_ends) | set(inner_corners) | set(
+                _fill_segments(segments, budget - len(inner_corners))
+            )
+            return tuple(sorted({image for ray in arc for image in orbit(ray % n_phi)}))
+    return None
+
+
 def select_rays(
     inner_points: Sequence[Sequence[Sequence[float]]] | None,
     count: int,
@@ -1338,9 +1532,16 @@ def select_rays(
     ``_corner_rays`` should there be more corners than the budget). The rest
     of the budget is spread between consecutive kept rays in proportion to
     the number of grid rays between them, evenly by index, so the grid's own
-    angular density (denser at corner arcs) carries over. With no corner, or
-    with no grid (``inner_points`` None, ``n_phi`` given), this is an even
-    index thinning from ray 0. Deterministic.
+    angular density (denser at corner arcs) carries over.
+
+    A grid that mirrors about x and/or y (``_mirror_offsets``) gets a
+    selection that mirrors too (``_mirrored_selection``: both planes, else
+    one, whichever meets the budget exactly with every corner), so the
+    fitted rings, and the body lofted through them, keep the design's
+    symmetry. Any other grid, and a mirrored one whose budget no mirrored
+    choice meets, gets the plain selection. With no corner, or with no grid
+    (``inner_points`` None, ``n_phi`` given), that is an even index thinning
+    from ray 0. Always exactly ``min(count, n_phi)`` rays. Deterministic.
     """
 
     if inner_points is not None:
@@ -1349,32 +1550,22 @@ def select_rays(
         raise WgLinkError("select_rays needs inner_points or n_phi")
     if count >= n_phi:
         return tuple(range(n_phi))
-    kept = _corner_rays(inner_points, count) if inner_points is not None else []
+    if inner_points is None:
+        return _even_ray_indices(n_phi, count)
+    turns = _ray_turns_degrees(inner_points)
+    for group in _mirror_groups(_mirror_offsets(inner_points), n_phi):
+        rays = _mirrored_selection(turns, count, group, n_phi)
+        if rays is not None:
+            return rays
+    kept = _corner_rays(turns, count)
     if not kept:
         return _even_ray_indices(n_phi, count)
-    gaps = [((kept[(k + 1) % len(kept)] - kept[k]) % n_phi or n_phi) for k in range(len(kept))]
-    remaining = count - len(kept)
-    interior = [gap - 1 for gap in gaps]
-    total = sum(interior)
-    shares = [remaining * free / total if total else 0.0 for free in interior]
-    extra = [min(int(share), free) for share, free in zip(shares, interior)]
-    # Largest remainder, ties by position, never more than a gap holds.
-    order = sorted(range(len(gaps)), key=lambda k: (-(shares[k] - int(shares[k])), k))
-    while sum(extra) < remaining:
-        progressed = False
-        for k in order:
-            if sum(extra) >= remaining:
-                break
-            if extra[k] < interior[k]:
-                extra[k] += 1
-                progressed = True
-        if not progressed:
-            break
-    selected = set(kept)
-    for k, start in enumerate(kept):
-        for j in range(1, extra[k] + 1):
-            selected.add((start + round(j * gaps[k] / (extra[k] + 1))) % n_phi)
-    return tuple(sorted(selected))
+    segments = [
+        (2 * ray, 2 * (ray + ((kept[(k + 1) % len(kept)] - ray) % n_phi or n_phi)), False, False)
+        for k, ray in enumerate(kept)
+    ]
+    filled = _fill_segments(segments, count - len(kept))
+    return tuple(sorted(set(kept) | {ray % n_phi for ray in filled}))
 
 
 def _ring_indices(n_length: int, stride: int) -> tuple[int, ...]:
@@ -1489,8 +1680,10 @@ def plan_sections(
             f"chord_tolerance_mm must not be negative, got {chord_tolerance_mm!r}"
         )
 
-    # Rays: the whole point budget, with every corner ray kept (select_rays).
-    # This replaced a power-of-two stride, which kept 42 of 168 rays or 36 of
+    # Rays: the whole point budget, with every corner ray kept and, for a
+    # grid that mirrors about x and/or y, chosen in one quadrant (or half)
+    # and mirrored, so the lofted body is as symmetric as the design
+    # (select_rays). This replaced a power-of-two stride, which kept 42 of 168 rays or 36 of
     # 72 and dropped the sharp mouth corners of a rectangular morph whenever
     # they sat on a skipped index (3 mm off on the ICW fixture). Rings follow
     # the grid's curvature (_curvature_ring_indices) whenever a grid is given,

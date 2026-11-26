@@ -205,6 +205,40 @@ def test_update_keeps_every_corner_and_the_rays_insert_kept(tmp_path):
         )
 
 
+@pytest.mark.parametrize("point_count", [64, 42])
+def test_update_of_a_mirrored_grid_mirrors_like_insert(tmp_path, point_count):
+    """A quarter-symmetric grid (188 rays, rays on both planes) updated into a
+    64-point link, and into a 42-point link from before corner-aware rays:
+    Update keeps the link's count, samples the rays an Insert would choose,
+    and every resampled ring mirrors about x = 0 and y = 0."""
+
+    from test_wglink_bundle import _superellipse_rings
+    from wglink_bundle import plan_sections
+
+    module = _load_script()
+    grid_points = _superellipse_rings(188, n_length=4)
+    bundle, grid = _write_bundle(tmp_path / "new.wglink", points=grid_points)
+    topology = _write_topology(
+        tmp_path / "topology.json", point_count=point_count, positions=[0.0, 0.4, 1.0]
+    )
+
+    payload = module.build_payload(bundle, topology)
+
+    points = np.asarray(payload["points"])
+    assert points.shape == (point_count, 3, 3)
+    rays = select_rays(grid["inner_points"], point_count)
+    if point_count == 64:
+        assert rays == plan_sections(188, 4, inner_points=grid_points).ray_indices
+    assert {(94 - ray) % 188 for ray in rays} == set(rays) == {(-ray) % 188 for ray in rays}
+    for section in range(3):
+        ring = points[:, section, :]
+        for axis in (0, 1):
+            image = ring.copy()
+            image[:, axis] *= -1.0
+            nearest = np.min(np.linalg.norm(image[:, None, :] - ring[None, :, :], axis=2), axis=1)
+            assert nearest.max() < 1e-9
+
+
 def test_payload_shape_counts_and_stored_arc_positions_are_honoured(tmp_path):
     module = _load_script()
     bundle, grid = _write_bundle(tmp_path / "new.wglink")

@@ -217,7 +217,8 @@ def build_payload(bundle_path: Path, topology_path: Path) -> dict[str, Any]:
             )
 
     # Keep the same rays an Insert keeps (select_rays: every corner, then an
-    # even fill), so an Update cannot round a sharp mouth corner off. Sampling
+    # even fill, mirrored when the grid mirrors), so an Update cannot round a
+    # sharp mouth corner off or lose the design's symmetry. Sampling
     # a periodic cubic exactly at its own nodes returns those rays unchanged;
     # only a grid with fewer rays than the link's ring has to interpolate.
     # A two-wall link (older Inserts only) keeps the corners of both walls:

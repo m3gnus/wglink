@@ -31,6 +31,18 @@
   refusals that pointed at them now say what to do in Fusion or WG instead
   (move the model back into WG's CAD exchange folder or send it to CAD again,
   then Update).
+- When Waveguide Generator's grid is mirror-symmetric (about x = 0, y = 0 or
+  both), Insert and Update choose the ring fit points symmetrically: in one
+  quadrant (or half), mirrored into the rest, still exactly the link's point
+  count (64 for a new Insert) and still through every sharp corner. The
+  lofted body is then as symmetric as the design; before, most fit points had
+  no mirror partner, and the loft was up to about 0.1-0.6 mm off its own
+  mirror image, enough to cost a symmetry plane in WG. An Update of an
+  existing link keeps its point count, but its surfaces move by up to a few
+  tenths of a millimetre toward the symmetric fit. A grid that does not
+  mirror, or whose point count cannot be split symmetrically with every
+  corner kept (for example an odd count about both planes), gets the same fit
+  points as before; an odd count falls back to the one plane it can keep.
 - Two ring points closer than a thousandth of their ring's median spacing
   (not only closer than 1e-6 mm) count as one point, so a mouth edge that a
   morph shrinks to a few microns no longer makes two false corners.

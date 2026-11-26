@@ -1257,6 +1257,187 @@ def test_select_rays_invariants(points, count):
     assert plan.ray_indices == rays
 
 
+def _superellipse_rings(
+    n_phi: int,
+    n_length: int = 4,
+    *,
+    phase: float = 0.0,
+    lopsided: float = 0.0,
+    centre: tuple[float, float] = (0.0, 0.0),
+) -> list:
+    """A round throat morphing into a rounded-rectangle mouth, WG style.
+
+    Ray ``i`` sits at angle ``2 pi (i + phase) / n_phi``: ``phase`` 0 puts a
+    ray on every mirror plane when ``n_phi`` is a multiple of four, 0.5 puts
+    the planes between rays. ``lopsided`` stretches +x only (one mirror
+    plane left, about y = 0). ``centre`` offsets the whole grid (an old link's
+    vertical offset).
+    """
+
+    rings = []
+    for ray in range(n_phi):
+        angle = 2 * math.pi * (ray + phase) / n_phi
+        # Rounded so mirrored rays get mirrored trig values (cos 90 degrees is
+        # 6e-17, which the superellipse power would blow up to 0.02 mm).
+        cos, sin = round(math.cos(angle), 12), round(math.sin(angle), 12)
+        stations = []
+        for station in range(n_length):
+            t = station / (n_length - 1)
+            power = 2.0 + 6.0 * t
+            a, b = 20.0 + 160.0 * t, 20.0 + 110.0 * t
+            if cos > 0.0:
+                a *= 1.0 + lopsided
+            x = a * math.copysign(abs(cos) ** (2.0 / power), cos)
+            y = b * math.copysign(abs(sin) ** (2.0 / power), sin)
+            stations.append([x + centre[0], y + centre[1], 120.0 * t])
+        rings.append(stations)
+    return rings
+
+
+def _mirrors(rays: tuple[int, ...], n_phi: int, offset: int) -> bool:
+    return {(offset - ray) % n_phi for ray in rays} == set(rays)
+
+
+@pytest.mark.parametrize(
+    "points, count, offsets, on_plane",
+    [
+        # Today's WG grid shape: 188 rays, 17 chosen in the first quadrant
+        # (two on the planes) and mirrored: 4 * 17 - 4 = 64.
+        (_superellipse_rings(188), 64, (94, 0), (0, 47, 94, 141)),
+        # An old link's grid, 80 mm up: the planes pass through its centre.
+        (_superellipse_rings(188, centre=(0.0, 80.0)), 64, (94, 0), (0, 47, 94, 141)),
+        # The ICW rectangle: corners on odd rays survive, mirrored.
+        (_rectangle_rings(112, (17, 39, 73, 95)), 64, (56, 0), (0, 28, 56, 84)),
+        # 90 rays: the x = 0 plane falls between rays; a multiple-of-4 budget
+        # then keeps no on-plane ray at all (0 and 45 are one pair).
+        (_superellipse_rings(90), 64, (45, 0), ()),
+        # Both planes between rays.
+        (_superellipse_rings(96, phase=0.5), 64, (47, 95), ()),
+        # A budget of 4k+2 keeps one pair of on-plane rays, the pair through ray 0.
+        (_superellipse_rings(188), 62, (94, 0), (0, 94)),
+        # Only y = 0 mirrors, with an even and an odd budget.
+        (_superellipse_rings(150, lopsided=0.3), 64, (0,), (0, 75)),
+        (_superellipse_rings(150, lopsided=0.3), 63, (0,), (0,)),
+        # An odd ray count mirrors about y = 0 only; ray 0 is its one on-plane ray.
+        (_superellipse_rings(101), 63, (0,), (0,)),
+        (_superellipse_rings(101), 64, (0,), ()),
+        # An odd budget cannot mirror both ways: it mirrors about y = 0.
+        (_superellipse_rings(188), 63, (0,), (0,)),
+    ],
+)
+def test_a_mirrored_grid_gets_mirrored_fit_rays(points, count, offsets, on_plane):
+    from wglink_bundle import CORNER_TURN_DEGREES, _mirror_offsets, _ray_turns_degrees, select_rays
+
+    n_phi = len(points)
+    rays = select_rays(points, count)
+
+    assert len(rays) == count and list(rays) == sorted(set(rays))
+    assert set(offsets) <= set(_mirror_offsets(points).values())
+    for offset in offsets:
+        assert _mirrors(rays, n_phi, offset), offset
+    planes = {ray for ray in range(n_phi) for offset in _mirror_offsets(points).values()
+              if (offset - ray) % n_phi == ray}
+    assert planes & set(rays) == set(on_plane)
+    corners = {ray for ray, turn in enumerate(_ray_turns_degrees(points)) if turn > CORNER_TURN_DEGREES}
+    assert corners <= set(rays)
+    assert rays == select_rays(points, count)
+    plan = plan_sections(n_phi, len(points[0]), inner_points=points, max_points=count)
+    assert plan.ray_indices == rays
+
+
+def test_the_mirrored_selection_spreads_the_budget_evenly():
+    """188 rays to 64: the first quadrant's 46 gaps hold 15 rays, two to three
+    rays apart, and the gap across each plane is no wider than the others."""
+
+    from wglink_bundle import select_rays
+
+    rays = select_rays(_superellipse_rings(188), 64)
+    assert [ray for ray in rays if ray <= 47] == [0, 3, 6, 9, 12, 15, 18, 21, 24, 26, 29, 32, 35, 38, 41, 44, 47]
+    gaps = {(rays[(k + 1) % 64] - rays[k]) % 188 for k in range(64)}
+    assert gaps == {2, 3}
+
+
+@pytest.mark.parametrize(
+    "corners, count, expected_offsets",
+    [
+        # Corners on both planes: both pairs are kept, the budget is met.
+        ((0, 24, 48, 72), 64, (48, 0)),
+        ((0, 24, 48, 72), 4, (48, 0)),
+        # A 4k+2 budget cannot keep both on-plane corner pairs in a quarter,
+        # so the selection mirrors about one plane and keeps every corner.
+        ((0, 24, 48, 72), 62, (0,)),
+    ],
+)
+def test_corners_on_the_mirror_planes_are_kept(corners, count, expected_offsets):
+    from wglink_bundle import select_rays
+
+    diamond = [[100.0, 0.0], [0.0, 150.0], [-100.0, 0.0], [0.0, -150.0]]
+    points = _polygon_rings(diamond, 24)  # vertices at rays 0, 24, 48, 72
+    rays = select_rays(points, count)
+
+    assert len(rays) == count
+    assert set(corners) <= set(rays)
+    for offset in expected_offsets:
+        assert _mirrors(rays, 96, offset)
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        _superellipse_rings(188),
+        _superellipse_rings(90),
+        _superellipse_rings(101),
+        _superellipse_rings(150, lopsided=0.3),
+        _rectangle_rings(112, (17, 39, 73, 95)),
+        _polygon_rings([[100.0, 0.0], [0.0, 150.0], [-100.0, 0.0], [0.0, -150.0]], 24),
+    ],
+)
+def test_every_budget_is_met_exactly_with_every_corner(points):
+    from wglink_bundle import CORNER_TURN_DEGREES, _ray_turns_degrees, select_rays
+
+    n_phi = len(points)
+    corners = {ray for ray, turn in enumerate(_ray_turns_degrees(points)) if turn > CORNER_TURN_DEGREES}
+    for count in range(3, n_phi + 2):
+        rays = select_rays(points, count)
+        assert len(rays) == min(count, n_phi), count
+        assert list(rays) == sorted(set(rays)) and all(0 <= ray < n_phi for ray in rays)
+        if count >= len(corners):
+            assert corners <= set(rays), count
+        assert rays == select_rays(points, count)
+
+
+def test_a_grid_that_does_not_mirror_keeps_the_plain_selection():
+    """No mirror plane: the selection is the plain one, unchanged by stage 5."""
+
+    from wglink_bundle import _mirror_offsets, select_rays
+
+    lopsided = _superellipse_rings(188, lopsided=0.3)
+    skewed = [[[x + 0.05 * y, y, z] for x, y, z in ray] for ray in lopsided]
+    assert _mirror_offsets(skewed) == {}
+    assert select_rays(skewed, 64) == tuple(index * 188 // 64 for index in range(64))
+    # A grid off by more than the mirror tolerance in one coordinate is not mirrored.
+    nudged = _superellipse_rings(188)
+    nudged[5] = [[x, y + 1e-3, z] for x, y, z in nudged[5]]
+    assert _mirror_offsets(nudged) == {}
+
+
+def test_fill_ties_follow_the_ieee_remainder_then_position():
+    """Corners at rays 0, 2 and 4 of a 12-ray scalene triangle, 6 points:
+    the gaps hold 1, 1 and 7 rays, so the 3 fill rays share 1/3, 1/3, 7/3.
+    The three remainders are equal as fractions, but 7/3 - 2 is the larger
+    double, so the long gap takes the extra ray (exact ties by position
+    would give (0, 1, 2, 4, 7, 9)). Pinned: Insert and Update on every
+    machine compute the same doubles."""
+
+    from wglink_bundle import _mirror_offsets, select_rays
+
+    ring = [[0.0, 0.0], [40.0, 3.0], [80.0, 6.0], [70.0, 33.0], [60.0, 60.0]]
+    ring += [[60.0 - 60.0 * k / 8, 60.0 - 60.0 * k / 8] for k in range(1, 8)]
+    points = [[[x, y, float(station)] for station in range(3)] for x, y in ring]
+    assert _mirror_offsets(points) == {}
+    assert select_rays(points, 6) == (0, 2, 4, 6, 8, 10)
+
+
 @pytest.mark.parametrize("offset_mm", [2e-6, 1e-5, 1e-3])
 def test_a_near_repeat_within_the_ring_spacing_is_not_a_corner(offset_mm):
     """A near-repeat microns from its neighbour (a morph shrinking an edge) is
