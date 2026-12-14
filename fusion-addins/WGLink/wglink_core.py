@@ -2162,18 +2162,81 @@ def _appearance_name(face: object, *, strict: bool = False) -> str | None:
         return None
 
 
-def _face_descriptor(face: object, index: int, throat_z_mm: float) -> dict[str, object]:
+#: How near the expected throat disc a face's ``face.area`` must read before it
+#: is measured again at High accuracy (``throat_face_area_mm2``). The plain
+#: reading's error grows with the body (1.5 % at 1.2 m), so the band is wide;
+#: a dense wall is still far outside it.
+THROAT_AREA_RECHECK_BAND = 0.15
+
+
+def precise_face_area_mm2(face: object) -> float | None:
+    """``face``'s area in mm^2 at High calculation accuracy, or None.
+
+    ``face.area`` is Fusion's low-accuracy reading, and its tolerance grows
+    with the body. MEASURED 2026-12-14 on a 1.2 m R-OSSE horn: the exact
+    36.79 mm throat disc (a 1063.31 mm^2 circle) read 1046.99 mm^2, 1.5 %
+    small and past the 1 % throat gate, so Insert refused a correct body.
+    ``Design.areaProperties`` read the same face as 1063.30 at Medium, High
+    and VeryHigh, in under a millisecond. None when Fusion cannot answer
+    (no design reachable from the face, an older API), so the caller keeps
+    its ``face.area`` reading.
+    """
+
+    try:
+        accuracy = adsk.fusion.CalculationAccuracy.HighCalculationAccuracy
+        design = face.body.parentComponent.parentDesign
+        faces = adsk.core.ObjectCollection.create()
+        faces.add(face)
+        area = float(design.areaProperties(faces, accuracy).area) * 100.0
+    except Exception:  # noqa: BLE001 - the plain reading still stands
+        return None
+    return area if math.isfinite(area) and area > 0.0 else None
+
+
+def throat_face_area_mm2(
+    face: object, expected_mm2: float, plain_mm2: float | None = None
+) -> float:
+    """The area a face is held against the expected throat disc by, in mm^2.
+
+    ``face.area`` first, which costs nothing; a face it puts within
+    ``THROAT_AREA_RECHECK_BAND`` of the disc is a candidate and is measured
+    again at High accuracy (``precise_face_area_mm2``), which is the reading
+    the 1 % gate then judges. Only candidates are re-measured, so no dense
+    NURBS wall is ever integrated at High accuracy. ``plain_mm2`` is a
+    ``face.area`` reading the caller already made, in mm^2.
+    """
+
+    area = float(face.area) * 100.0 if plain_mm2 is None else float(plain_mm2)
+    if (
+        math.isfinite(area)
+        and expected_mm2 > 0.0
+        and abs(area - expected_mm2) <= THROAT_AREA_RECHECK_BAND * expected_mm2
+    ):
+        precise = precise_face_area_mm2(face)
+        if precise is not None:
+            return precise
+    return area
+
+
+def _face_descriptor(
+    face: object, index: int, throat_z_mm: float, expected_area_mm2: float = 0.0
+) -> dict[str, object]:
     box = face.boundingBox
     planar = abs(box.maxPoint.z - box.minPoint.z) * 10.0 < 1.0e-3
     at_throat = (
         abs(box.minPoint.z * 10.0 - throat_z_mm) < 0.5
         and abs(box.maxPoint.z * 10.0 - throat_z_mm) < 0.5
     )
+    area = (
+        throat_face_area_mm2(face, expected_area_mm2)
+        if planar and at_throat
+        else face.area * 100.0
+    )
     return {
         "id": index,
         "planar": planar,
         "at_throat_plane": at_throat,
-        "area_mm2": face.area * 100.0,
+        "area_mm2": area,
     }
 
 
@@ -2194,7 +2257,7 @@ def _tag_report(
     for index, face in enumerate(faces):
         if _appearance_name(face) != role:
             continue
-        descriptor = _face_descriptor(face, index, throat_z_mm)
+        descriptor = _face_descriptor(face, index, throat_z_mm, expected_area_mm2)
         tagged.append(descriptor)
         by_index[index] = face
     verdict = tag_verdict(
@@ -2208,7 +2271,7 @@ def _tag_report(
         all_descriptors = []
         all_by_index = {}
         for index, face in enumerate(faces):
-            descriptor = _face_descriptor(face, index, throat_z_mm)
+            descriptor = _face_descriptor(face, index, throat_z_mm, expected_area_mm2)
             all_descriptors.append(descriptor)
             all_by_index[index] = face
         geometric = tag_verdict(
@@ -2245,7 +2308,9 @@ def _tag_report(
         _stamp_managed(intended, instance_id, "face_role", role)
 
     current = [face for face in faces if _appearance_name(face) == role]
-    area = intended.area * 100.0 if intended is not None else 0.0
+    area = (
+        throat_face_area_mm2(intended, expected_area_mm2) if intended is not None else 0.0
+    )
     return {
         "area_mm2": area,
         "tagged_faces": len(current),

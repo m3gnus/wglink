@@ -3901,3 +3901,36 @@ def test_refresh_inventory_preserves_preflight_values_and_refusals(send_module, 
 def _plain(summary) -> str:
     """The pre-flight box's lines and warnings as plain text (the box renders them as HTML)."""
     return "\n".join([*summary.lines, *(f"⚠ {warning}" for warning in summary.warnings)])
+
+
+def test_send_finds_a_throat_disc_face_area_reads_short(
+    send_module, tmp_path, monkeypatch
+):
+    """face.area is Fusion's low-accuracy reading: on a 1.2 m horn it read the
+    throat disc 1.5 % short (live, 2026-12-14), past the 1 % gate. The Send
+    gate judges a near-disc face at High accuracy instead."""
+
+    core = send_module.wglink_core
+    high_reads = []
+
+    def high_accuracy(face):
+        high_reads.append(face)
+        return FULL_DISC_MM2
+
+    monkeypatch.setattr(core, "precise_face_area_mm2", high_accuracy)
+    report = _send_linked_cut(
+        send_module,
+        tmp_path,
+        monkeypatch,
+        fraction=0.985,
+        low=(-40.0, -40.0, 0.0),
+        high=(40.0, 40.0, 120.0),
+        domain=[],
+    )
+
+    assert high_reads
+    manifest = sys.modules["wglink_return"].loads_return_manifest(
+        (Path(report["bundle_path"]) / "wgreturn.json").read_text(encoding="utf-8")
+    )
+    source = next(item for item in manifest["sources"] if item["role"] == "HF")
+    assert source["instance_id"] == "wgi-cut"

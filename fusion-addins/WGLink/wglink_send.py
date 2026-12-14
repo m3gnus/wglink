@@ -2394,7 +2394,9 @@ def _throat_faces(record: dict[str, Any], retained_fraction: float = 1.0) -> lis
     geometric = []
     painted = []
     for face in faces:
-        area = _face_area(face)
+        # face.area is Fusion's low-accuracy reading; a candidate is judged at
+        # High accuracy instead (wglink_core.throat_face_area_mm2).
+        area = wglink_core.throat_face_area_mm2(face, expected, _face_area(face))
         area_ok = math.isclose(area, expected, rel_tol=0.01)
         if _face_role(face) == role and area_ok:
             painted.append(face)

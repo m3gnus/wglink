@@ -3885,3 +3885,105 @@ def test_direct_link_metadata_groups_fresh_parent_wrappers(core, monkeypatch, mo
     assert record["payload"]["topology"] == "wg"
     assert record["payload"]["instance_id"] == "wg-1"
     assert len(record["entities"]) == 1
+
+
+# --- the throat disc is judged at High accuracy, not by face.area -----------
+#
+# MEASURED 2026-12-14, live Fusion, a 1.2 m R-OSSE horn: the exact 36.79 mm
+# throat disc (1063.31 mm^2) read 1046.99 mm^2 from face.area -- Fusion's
+# low-accuracy reading, whose tolerance grows with the body -- so Insert
+# refused a correct body ("Expected exactly one planar throat face near
+# 1063.312 mm^2; Fusion found 0"). Design.areaProperties read 1063.30 at High.
+
+LARGE_HORN_DISC_MM2 = 1063.3118291543772
+LARGE_HORN_LOW_READING_MM2 = 1046.988142041372
+LARGE_HORN_HIGH_READING_MM2 = 1063.2967
+
+
+def _measured_face(core, *, low_mm2, high_mm2, z_cm=0.0, calls=None):
+    accuracy = types.SimpleNamespace(HighCalculationAccuracy="high")
+    core.adsk.fusion.CalculationAccuracy = accuracy
+
+    class _Faces(list):
+        def add(self, item):
+            self.append(item)
+
+    core.adsk.core.ObjectCollection = types.SimpleNamespace(create=_Faces)
+
+    def area_properties(faces, level):
+        if calls is not None:
+            calls.append((list(faces), level))
+        assert level == "high"
+        return types.SimpleNamespace(area=high_mm2 / 100.0)
+
+    design = types.SimpleNamespace(areaProperties=area_properties)
+    corner = lambda z: types.SimpleNamespace(x=0.0, y=0.0, z=z)  # noqa: E731
+    return types.SimpleNamespace(
+        area=low_mm2 / 100.0,
+        boundingBox=types.SimpleNamespace(minPoint=corner(z_cm), maxPoint=corner(z_cm)),
+        body=types.SimpleNamespace(
+            parentComponent=types.SimpleNamespace(parentDesign=design)
+        ),
+    )
+
+
+def test_a_large_horns_throat_disc_is_found_at_high_accuracy(core):
+    face = _measured_face(
+        core, low_mm2=LARGE_HORN_LOW_READING_MM2, high_mm2=LARGE_HORN_HIGH_READING_MM2
+    )
+    # The plain reading is outside the gate: this is the refusal that was seen.
+    assert not math.isclose(
+        LARGE_HORN_LOW_READING_MM2, LARGE_HORN_DISC_MM2, rel_tol=core.TAG_AREA_TOLERANCE
+    )
+
+    descriptor = core._face_descriptor(face, 3, 0.0, LARGE_HORN_DISC_MM2)
+    verdict = core.tag_verdict(
+        [descriptor],
+        expected_area_mm2=LARGE_HORN_DISC_MM2,
+        tolerance=core.TAG_AREA_TOLERANCE,
+    )
+
+    assert descriptor["area_mm2"] == pytest.approx(LARGE_HORN_HIGH_READING_MM2)
+    assert verdict.candidates == (3,)
+    assert verdict.keep == 3
+
+
+def test_only_a_near_disc_face_is_measured_again(core):
+    calls = []
+    wall = _measured_face(
+        core, low_mm2=1_561_388.0, high_mm2=1_561_390.0, calls=calls
+    )
+    assert core.throat_face_area_mm2(wall, LARGE_HORN_DISC_MM2) == pytest.approx(1_561_388.0)
+    assert calls == []
+
+    disc = _measured_face(
+        core, low_mm2=LARGE_HORN_LOW_READING_MM2, high_mm2=LARGE_HORN_HIGH_READING_MM2, calls=calls
+    )
+    assert core.throat_face_area_mm2(disc, LARGE_HORN_DISC_MM2) == pytest.approx(
+        LARGE_HORN_HIGH_READING_MM2
+    )
+    assert calls == [([disc], "high")]
+
+
+def test_a_face_off_the_throat_plane_keeps_its_plain_reading(core):
+    calls = []
+    rear_cap = _measured_face(
+        core,
+        low_mm2=LARGE_HORN_LOW_READING_MM2,
+        high_mm2=LARGE_HORN_HIGH_READING_MM2,
+        z_cm=-0.5,
+        calls=calls,
+    )
+    descriptor = core._face_descriptor(rear_cap, 1, 0.0, LARGE_HORN_DISC_MM2)
+    assert descriptor["at_throat_plane"] is False
+    assert descriptor["area_mm2"] == pytest.approx(LARGE_HORN_LOW_READING_MM2)
+    assert calls == []
+
+
+def test_the_plain_reading_stands_when_fusion_cannot_measure_again(core):
+    # The bare test adsk has no CalculationAccuracy, like an API without it.
+    face = types.SimpleNamespace(area=LARGE_HORN_LOW_READING_MM2 / 100.0)
+    assert core.precise_face_area_mm2(face) is None
+    assert core.throat_face_area_mm2(face, LARGE_HORN_DISC_MM2) == pytest.approx(
+        LARGE_HORN_LOW_READING_MM2
+    )

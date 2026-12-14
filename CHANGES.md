@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Insert and Send judge the throat disc by its area at High accuracy. Fusion's
+  `face.area` is a low-accuracy reading whose tolerance grows with the body:
+  on a 1.2 m horn it read the 36.8 mm throat disc 1.5 % short, past the 1 %
+  gate, so Insert stopped with "Expected exactly one planar throat face ...;
+  Fusion found 0" on a correct body. Only a face already within 15 % of the
+  disc is measured again, so no dense wall is integrated at High accuracy.
 - Reads WGLink bundle format 1.3, which puts the throat centre at the link
   origin instead of applying `Mesh.VerticalOffset`. A new Insert builds the
   horn with its throat at the wrapper component's origin (the document origin
